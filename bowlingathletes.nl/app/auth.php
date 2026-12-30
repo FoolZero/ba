@@ -1,131 +1,124 @@
 <?php
 declare(strict_types=1);
-
 /**
- * MyBB 1.8 is the identity provider. This application NEVER creates or
- * updates MyBB accounts, passwords, login keys, settings or schema objects.
- * MyBB owns login, registration, password resets and activation.
+ * MyBB is the ONLY authentication system. This module reads existing MyBB
+ * cookies and tables; it NEVER writes to MyBB or changes its database schema.
+ * ba_users holds score/profile FK IDs, NOT a second set of credentials.
  */
-function mybb_cookie_settings(): array
-{
+function forum_db(): PDO {
+    global $config;
+    static $db = null;
+    if ($db instanceof PDO) return $db;
+    $db = new PDO('mysql:host='.$config['mybb_db_host'].';port='.(int)$config['mybb_db_port'].';dbname='.$config['mybb_db_name'].';charset=utf8mb4',
+        $config['mybb_db_user'], $config['mybb_db_pass'], [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC, PDO::ATTR_EMULATE_PREPARES=>false]);
+    return $db;
+}
+function forum_table(string $table): string {
+    global $config;
+    $prefix = (string)($config['mybb_table_prefix'] ?? 'mybb_');
+    if (!preg_match('/^[A-Za-z0-9_]{0,48}$/D', $prefix)) throw new RuntimeException('Ongeldige MyBB-tabelprefix.');
+    if (!in_array($table, ['settings','users','banned'], true)) throw new LogicException('Niet-toegestane MyBB-tabel.');
+    return '`'.$prefix.$table.'`';
+}
+function forum_cookie_settings(): array {
     static $settings = null;
     if ($settings !== null) return $settings;
-    $query = db()->query("SELECT name,value FROM mybb_settings WHERE name IN ('cookieprefix','cookiepath','cookiedomain')");
-    $settings = ['cookieprefix' => '', 'cookiepath' => '', 'cookiedomain' => ''];
-    foreach ($query->fetchAll() as $row) $settings[$row['name']] = (string)$row['value'];
+    $settings=['cookieprefix'=>'','cookiepath'=>'/','cookiedomain'=>''];
+    $query=forum_db()->query('SELECT name,value FROM '.forum_table('settings')." WHERE name IN ('cookieprefix','cookiepath','cookiedomain')");
+    $found=[];
+    foreach ($query->fetchAll() as $row) { $settings[$row['name']]=(string)$row['value']; $found[$row['name']]=true; }
+    if (!isset($found['cookieprefix'],$found['cookiepath'],$found['cookiedomain'])) throw new RuntimeException('MyBB-cookie-instellingen ontbreken.');
     return $settings;
 }
-
-function mybb_cookie_name(): string
-{
-    $prefix = mybb_cookie_settings()['cookieprefix'];
-    if (!preg_match('/^[A-Za-z0-9_-]{0,48}$/D', $prefix)) throw new RuntimeException('Ongeldige MyBB-cookieprefix.');
+function forum_cookie_options(): array {
+    global $config;
+    $s=forum_cookie_settings();
+    // A local installation can share a cookie scoped to /ba/bowlingathletes.nl/.
+    // It must cover BOTH the public site and the actual forum path, however.
+    $path=$s['cookiepath'];
+    if ($path==='' || $path[0]!=='/' || preg_match('~[?#\\\\\x00-\x1f]|(^|/)\.\.?(/|$)|//~', $path))
+        throw new RuntimeException('Ongeldig MyBB Cookie Path.');
+    $scope=rtrim($path,'/');
+    $covers=static fn(string $target): bool => $scope==='' || $target===$scope || str_starts_with($target,$scope.'/');
+    $sitePath=str_replace('\\', '/', dirname((string)($_SERVER['SCRIPT_NAME'] ?? '/index.php')));
+    $sitePath=$sitePath==='.' ? '/' : $sitePath.'/';
+    $forumPath=(string)(parse_url((string)($config['forum_url'] ?? ''),PHP_URL_PATH) ?: '/');
+    if (!$covers($sitePath) || !$covers($forumPath))
+        throw new RuntimeException('MyBB Cookie Path bereikt niet zowel de website als het forum.');
+    $site=strtolower((string)($_SERVER['HTTP_HOST'] ?? $_SERVER['SERVER_NAME'] ?? ''));
+    $site=preg_replace('/:\d+$/', '', $site);
+    $forum=strtolower((string)parse_url((string)($config['forum_url'] ?? ''),PHP_URL_HOST));
+    if (!$forum || !$site) throw new RuntimeException('Forum-URL of sitehost ontbreekt.');
+    $domain=strtolower(ltrim(trim($s['cookiedomain']), '.'));
+    // A host-only cookie is shareable only if forum and website use the same host.
+    if (($domain==='' && $site!==$forum) ||
+        ($domain!=='' && (($site!==$domain && !str_ends_with($site,'.'.$domain)) ||
+                           ($forum!==$domain && !str_ends_with($forum,'.'.$domain)))))
+        throw new RuntimeException('MyBB Cookie Domain bereikt de website en het forum niet.');
+    $https=(!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS']!=='off');
+    $local=in_array($site,['localhost','127.0.0.1','[::1]'],true);
+    if (!$https && !$local) throw new RuntimeException('HTTPS is vereist voor gedeelde MyBB-login.');
+    return ['expires'=>time()-3600,'path'=>$path,'domain'=>$s['cookiedomain'],
+        'secure'=>$https,'httponly'=>true,'samesite'=>'Lax'];
+}
+function forum_cookie_name(): string {
+    $prefix=forum_cookie_settings()['cookieprefix'];
+    if (!preg_match('/^[A-Za-z0-9_-]{0,48}$/D',$prefix)) throw new RuntimeException('Ongeldige MyBB-cookieprefix.');
     return $prefix.'mybbuser';
 }
-
-/** Shared cookie requirements, matching the settings MyBB itself uses. */
-function mybb_shared_cookie_options(): array
-{
-    $settings = mybb_cookie_settings();
-    $base = rtrim(env_value('APP_BASE_PATH'), '/');
-    $expected = ($base === '' ? '/' : $base . '/');
-    $cookiePath = '/' . trim($settings['cookiepath'], '/') . (trim($settings['cookiepath'], '/') === '' ? '' : '/');
-    if ($cookiePath !== '/' && $cookiePath !== $expected) {
-        throw new RuntimeException('MyBB Cookie Path moet / of ' . $expected . ' zijn om site, forum en scores te delen.');
-    }
-    $siteHost = strtolower((string)parse_url(env_value('APP_URL', 'https://bowlingathletes.nl'), PHP_URL_HOST));
-    $forumHost = strtolower((string)(parse_url(forum_url(), PHP_URL_HOST) ?: $siteHost));
-    $domain = strtolower(ltrim(trim($settings['cookiedomain']), '.'));
-    if ($siteHost === '' || $forumHost === '') throw new RuntimeException('Controleer APP_URL en FORUM_URL.');
-    if ($forumHost !== $siteHost && $domain === '') {
-        throw new RuntimeException('De MyBB-cookie moet op het gedeelde domein ingesteld zijn voor een forumsubdomein.');
-    }
-    if ($domain !== '' && $siteHost !== $domain && !str_ends_with($siteHost, '.'.$domain)) {
-        throw new RuntimeException('Het MyBB-cookie-domein komt niet overeen met het websitedomein.');
-    }
-    $sharedDomain = $domain ?: $siteHost;
-    if ($forumHost !== $sharedDomain && !str_ends_with($forumHost, '.'.$sharedDomain)) {
-        throw new RuntimeException('Website en forum moeten dezelfde cookie kunnen gebruiken.');
-    }
-    $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
-    // Uitsluitend lokaal mag HTTP worden gebruikt. Externe servers vereisen HTTPS.
-    if (!$https && $siteHost !== 'localhost' && $siteHost !== '127.0.0.1') {
-        throw new RuntimeException('Gedeeld uitloggen vereist HTTPS op de website.');
-    }
-    return ['path' => $cookiePath, 'domain' => $settings['cookiedomain'] ?: '', 'secure' => $https, 'httponly' => true, 'samesite' => 'Lax'];
+function forum_identity(): ?array {
+    forum_cookie_options(); // Fail closed on incompatible site/cookie configuration.
+    $cookie=$_COOKIE[forum_cookie_name()] ?? null;
+    if (!is_string($cookie) || !preg_match('/^([1-9][0-9]*)_([A-Za-z0-9]{1,128})$/D',$cookie,$m)) return null;
+    $q=forum_db()->prepare('SELECT uid,username,usergroup,additionalgroups,loginkey FROM '.forum_table('users').' WHERE uid=? LIMIT 1');
+    $q->execute([$m[1]]);
+    $user=$q->fetch();
+    if (!$user || !$user['loginkey'] || !hash_equals((string)$user['loginkey'],$m[2])) return null;
+    $groups=[(int)$user['usergroup']];
+    foreach (explode(',',(string)$user['additionalgroups']) as $group) if (ctype_digit(trim($group))) $groups[]=(int)$group;
+    if (array_intersect([1,5,7],$groups)) return null; // guest, not activated, banned
+    $b=forum_db()->prepare('SELECT 1 FROM '.forum_table('banned').' WHERE uid=? LIMIT 1');
+    $b->execute([$user['uid']]);
+    if ($b->fetchColumn()) return null;
+    return ['uid'=>(int)$user['uid'],'username'=>(string)$user['username']];
 }
-
-/**
- * The cookie carries <uid>_<loginkey>; the UID alone is not authentication.
- * Validate the key against MyBB on EVERY request (no persistent site login).
- */
-function mybb_cookie_identity(): ?array
-{
-    $name = mybb_cookie_name();
-    $value = $_COOKIE[$name] ?? null;
-    if (!is_string($value) || !preg_match('/^([1-9][0-9]*)_([A-Za-z0-9]{1,50})$/D', $value, $match)) return null;
-    $q = db()->prepare('SELECT uid,username,email,usergroup,additionalgroups,displaygroup,loginlockoutexpiry,loginkey FROM mybb_users WHERE uid = ? LIMIT 1');
-    $q->execute([(int)$match[1]]);
-    $record = $q->fetch();
-    if (!$record || (string)$record['loginkey'] === '' || !hash_equals((string)$record['loginkey'], $match[2])) return null;
-    if ((int)$record['loginlockoutexpiry'] > time() || !account_active($record)) return null;
-    unset($record['loginkey']);
-    return $record;
-}
-
-function current_user(): ?array
-{
-    try {
-        return mybb_cookie_identity();
-    } catch (Throwable $e) {
-        error_log('BA MyBB identity lookup: '.$e->getMessage());
-        return null;
+function current_user(): ?array {
+    global $config;
+    static $loaded=false, $result=null;
+    if ($loaded) return $result;
+    $loaded=true;
+    try { $identity=forum_identity(); }
+    catch (Throwable $e) {
+        error_log('Bowling Athletes MyBB-login: '.$e->getMessage());
+        http_response_code(503);
+        exit('MyBB-login tijdelijk niet beschikbaar of onjuist geconfigureerd.');
     }
-}
-
-function groups(array $user): array
-{
-    $groups = [(int)$user['usergroup']];
-    foreach (explode(',', (string)$user['additionalgroups']) as $group) if (ctype_digit(trim($group))) $groups[] = (int)trim($group);
-    return array_unique($groups);
-}
-function account_active(array $user): bool
-{
-    if (array_intersect([1, 5, 7], groups($user))) return false;
-    $stmt = db()->prepare('SELECT COUNT(*) FROM mybb_banned WHERE uid = ?');
-    $stmt->execute([(int)$user['uid']]);
-    return !(bool)$stmt->fetchColumn();
-}
-function can_write_blog(?array $user): bool
-{
-    if (!$user || !account_active($user)) return false;
-    $groups = groups($user);
-    if (array_intersect([3, 4, 6], $groups)) return true;
-    $placeholders = implode(',', array_fill(0, count($groups), '?'));
-    $query = db()->prepare("SELECT COUNT(*) FROM mybb_moderators WHERE (isgroup = 0 AND id = ?) OR (isgroup = 1 AND id IN ($placeholders))");
-    $query->execute(array_merge([(int)$user['uid']], $groups));
-    return (bool)$query->fetchColumn();
-}
-function is_admin(?array $user): bool { return $user !== null && account_active($user) && in_array(4, groups($user), true); }
-function require_editor(): array
-{
-    $user = current_user();
-    if (!$user) go('index.php?page=login');
-    if (!can_write_blog($user)) { http_response_code(403); throw new RuntimeException('Je hebt geen rechten om blogartikelen te beheren.'); }
-    return $user;
-}
-
-/** Log out both website and forum by expiring their shared MyBB login cookie. */
-function logout(): void
-{
-    $name = mybb_cookie_name();
-    $options = mybb_shared_cookie_options();
-    // MyBB created the cookie; this site merely expires it. Never rotate a
-    // loginkey and never update a MyBB row, including other device sessions.
-    if (!setcookie($name, '', $options + ['expires' => time() - 3600])) {
-        throw new RuntimeException('Uitloggen is niet gelukt: de cookie kon niet worden verwijderd.');
+    if (!$identity) return null;
+    $uid=$identity['uid'];
+    $row=one('SELECT * FROM ba_users WHERE mybb_uid=?',[$uid]);
+    $display=mb_substr($identity['username'],0,55).' #'.$uid;
+    if (!$row) {
+        // Unique deterministic placeholders: no MyBB email/password stored here.
+        stmt("INSERT INTO ba_users (username,email,mybb_uid,role) VALUES (?,?,?,'user') ON DUPLICATE KEY UPDATE id=id",
+            [$display,'mybb-'.$uid.'@invalid.local',$uid]);
+        $row=one('SELECT * FROM ba_users WHERE mybb_uid=?',[$uid]);
+        if (!$row) throw new RuntimeException('Forumaccount kan niet aan het scoreprofiel worden gekoppeld.');
     }
+    if ($row['username']!==$display) {
+        stmt('UPDATE ba_users SET username=? WHERE id=?',[$display,$row['id']]);
+        $row['username']=$display;
+    }
+    // Admin permission is explicitly configured or granted in BA; never inferred
+    // from a browser cookie or username. Manual BA grants remain intact.
+    if ($uid === (int)($config['mybb_admin_uid'] ?? 0)) $row['role']='admin';
+    return $result=$row;
+}
+function logout(): void {
+    // Clearing the shared MyBB cookie also signs out of the forum on this browser.
+    $name=forum_cookie_name();
+    if (!setcookie($name,'',forum_cookie_options())) throw new RuntimeException('Uitloggen is mislukt.');
     unset($_COOKIE[$name]);
-    $_SESSION = [];
+    $_SESSION=[];
     session_regenerate_id(true);
 }

@@ -1,114 +1,278 @@
 <?php
 declare(strict_types=1);
 require __DIR__ . '/app/bootstrap.php';
-$page = (string)($_GET['page'] ?? 'home');
-// Old activation links are handled by MyBB, not by the website.
-if ($page === 'activate') { header('Location: '.forum_url('member.php?action=login'), true, 302); exit; }
-$action = (string)($_GET['action'] ?? '');
-$error = '';
+$page = (string)($_GET['p'] ?? 'home');
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    verify_csrf();
+    $returnPage = match ($page) {
+        'center_save', 'pattern_save' => 'catalog',
+        'catalog_delete' => 'admin_catalog',
+        'activity_save', 'activity_delete', 'ratio_save' => 'admin',
+        'article_save', 'article_delete', 'link_save', 'link_delete' => 'admin_content',
+        default => $page,
+    };
     try {
-        verify_csrf();
-        switch ($action) {
-            case 'logout':
-                logout(); flash('Je bent uitgelogd.'); go('index.php');
-            case 'save_article':
-                $user = require_editor();
-                $id = save_article($_POST, $user);
-                flash('Het artikel is opgeslagen.'); go('index.php?page=editor&id='.$id);
-            case 'delete_article':
-                $user = require_editor();
-                delete_article((int)($_POST['id'] ?? 0), $user);
-                flash('Het artikel is verwijderd.'); go('index.php?page=dashboard');
-            default:
-                http_response_code(400);
-                throw new RuntimeException('Onbekende actie.');
-        }
-    } catch (RuntimeException $e) {
-        $error = $e->getMessage();
+        actions($page);
+    } catch (InvalidArgumentException $e) {
+        flash('Controleer de invoer: ' . $e->getMessage());
+        go($returnPage, isset($_GET['id']) ? ['id' => (int)$_GET['id']] : []);
     } catch (PDOException $e) {
-        error_log('BA database error: '.$e->getMessage());
-        http_response_code(503);
-        $error = 'Databaseverbinding tijdelijk niet beschikbaar. Controleer de configuratie of probeer later opnieuw.';
+        error_log('Bowling Athletes databasefout bij actie ' . $page . ': ' . $e->getMessage());
+        flash($e->getCode()==='23000' ? 'Deze combinatie bestaat al.' : 'Opslaan is mislukt. Raadpleeg de serverlogs.');
+        go($returnPage);
     }
 }
-if (in_array($page, ['home','news','article','dashboard','editor'], true)) {
-    try {
-        if ($page === 'dashboard' || $page === 'editor') $editor = require_editor();
-        if ($page === 'home') {
-            $headline = homepage_headline();
-            $featured = public_articles(null, 5);
-            if ($headline) $featured = array_values(array_filter($featured, static fn(array $a): bool => (int)$a['id'] !== (int)$headline['id']));
-            $featured = array_slice($featured, 0, 4);
+function actions(string $page): void {
+    global $scoreDb,$config;
+    if (in_array($page,['article_save','article_delete','link_save','link_delete'],true)) { content_action($page); return; }
+    if (in_array($page,['center_save','pattern_save','catalog_delete','activity_save','activity_delete','ratio_save'],true)) { catalog_action($page); return; }
+    if ($page==='logout') { logout(); go(); }
+    // Login, registration and password management are exclusively handled by MyBB.
+    if ($page==='login' || $page==='register') { http_response_code(405); exit('Gebruik het MyBB-forum om aan te melden of te registreren.'); }
+    if ($page==='profile') {
+        $u=require_user();
+        $v=(string)($_POST['visibility'] ?? 'public');
+        if (!in_array($v,['private','public'],true)) throw new InvalidArgumentException('Ongeldige privacykeuze.');
+        stmt('UPDATE ba_users SET visibility=? WHERE id=?',[$v,$u['id']]); flash('Je privacyinstelling is opgeslagen.'); go('profile');
+    }
+    if ($page==='balls') {
+        $u=require_user(); $name=trim((string)($_POST['name'] ?? ''));
+        if ($name==='' || mb_strlen($name)>100) throw new InvalidArgumentException('Ongeldige balnaam.');
+        stmt('INSERT INTO ba_balls (user_id,name) VALUES (?,?) ON DUPLICATE KEY UPDATE name=VALUES(name)',[$u['id'],$name]); flash('Bowlingbal opgeslagen.'); go('profile');
+    }
+    if ($page==='edit') {
+        $u=require_user(); $id=max(0,(int)($_GET['id'] ?? 0)); $target=null;
+        if ($id) { $target=one('SELECT * FROM ba_sessions WHERE id=?',[$id]); if (!$target || ((int)$target['user_id'] !== (int)$u['id'] && $u['role']!=='admin')) { http_response_code(403); exit('Geen toegang tot deze speeldag.'); } }
+        $date=assert_date((string)($_POST['played_on'] ?? ''));
+        $kind=(string)($_POST['kind'] ?? 'competition'); if (!in_array($kind,['training','competition'],true)) throw new InvalidArgumentException('Ongeldig type.');
+        $notes=trim((string)($_POST['notes'] ?? '')); if (mb_strlen($notes)>2000) throw new InvalidArgumentException('Opmerking maximaal 2000 tekens.');
+        $center=lookup_catalog('ba_centers',trim((string)($_POST['center_name']??'')));
+        $pattern=lookup_catalog('ba_patterns',trim((string)($_POST['pattern_name']??'')));
+        $activity=select_id('ba_activities',$_POST['activity_id']??null);
+        if(!$activity) throw new InvalidArgumentException('Selecteer een activiteit.');
+        $visibility=(string)($_POST['visibility']??'public');if(!in_array($visibility,['private','public'],true))throw new InvalidArgumentException('Ongeldige zichtbaarheid.');
+        $season=select_id('ba_seasons',$_POST['season_id'] ?? null);
+        $competition=select_id('ba_competitions',$_POST['competition_id'] ?? null);
+        $ownerId=$target ? (int)$target['user_id'] : (int)$u['id'];
+        $ball=select_id('ba_balls',$_POST['ball_id'] ?? null);
+        if ($ball && !one('SELECT id FROM ba_balls WHERE id=? AND user_id=?',[$ball,$ownerId])) throw new InvalidArgumentException('Bowlingbal hoort niet bij deze gebruiker.');
+        $raw=$_POST['games'] ?? [];
+        if (!is_array($raw) || count($raw)<1 || count($raw)>12) throw new InvalidArgumentException('Voer 1 tot 12 games in.');
+        $games=[];
+        foreach ($raw as $row) {
+            if (!is_array($row)) throw new InvalidArgumentException('Ongeldige game.');
+            $laneRaw=$row['lane_number']??'';
+            $lane=null;if($laneRaw!==''){if(!is_scalar($laneRaw)||!ctype_digit((string)$laneRaw)||(int)$laneRaw<1||(int)$laneRaw>999)throw new InvalidArgumentException('Baannummer moet 1-999 zijn.');$lane=(int)$laneRaw;}
+            $mode=(string)($row['mode'] ?? 'total');
+            if ($mode==='frames') {
+                $frames=$row['frames'] ?? null;
+                if (!is_array($frames)) throw new InvalidArgumentException('Frames ontbreken.');
+                $calc=bowling_score(array_values($frames));
+                $games[]=['score'=>$calc['score'],'frames'=>json_encode($calc['frames'],JSON_THROW_ON_ERROR),'lane'=>$lane];
+            } elseif ($mode==='total') {
+                $score=$row['score'] ?? '';
+                if (!is_scalar($score) || !preg_match('/^(?:0|[1-9]\d{0,2})$/',(string)$score) || (int)$score>300) throw new InvalidArgumentException('Scores moeten gehele getallen van 0 tot 300 zijn.');
+                $games[]=['score'=>(int)$score,'frames'=>null,'lane'=>$lane];
+            } else throw new InvalidArgumentException('Ongeldige invoermethode.');
         }
-        if ($page === 'news') {
-            $category = (string)($_GET['category'] ?? '');
-            $articles = public_articles(in_array($category, article_categories(), true) ? $category : null, 48);
-        }
-        if ($page === 'article') {
-            $article = article_by_slug((string)($_GET['slug'] ?? ''));
-            if (!$article) { http_response_code(404); $page = 'not_found'; }
-        }
-        if ($page === 'dashboard') { $mine = admin_articles($editor); $headlineId = chosen_headline_id(); }
-        if ($page === 'editor') {
-            $headlineId = chosen_headline_id();
-            $displayName = get_author_profile((int)$editor['uid']);
-            $editing = (int)($_GET['id'] ?? 0);
-            $article = $editing ? editor_article($editing, $editor) : null;
-            if ($editing && !$article) { http_response_code(404); $page = 'not_found'; }
-            if ($article) $displayName = get_author_profile((int)$article['author_uid']);
-        }
-    } catch (PDOException $e) {
-        error_log('BA query error: '.$e->getMessage());
-        http_response_code(503); $page = 'service_error';
-    } catch (RuntimeException $e) { http_response_code(403); $error = $e->getMessage(); $page = 'permission_error'; }
+        $scoreDb->beginTransaction();
+        try {
+            if ($target) {
+                stmt('UPDATE ba_sessions SET played_on=?,center_id=?,season_id=?,competition_id=?,ball_id=?,kind=?,notes=?,pattern_id=?,activity_id=?,visibility=? WHERE id=?',[$date,$center,$season,$competition,$ball,$kind,$notes,$pattern,$activity,$visibility,$id]);
+                stmt('DELETE FROM ba_games WHERE session_id=?',[$id]);
+            } else {
+                stmt('INSERT INTO ba_sessions (user_id,played_on,center_id,season_id,competition_id,ball_id,kind,notes,pattern_id,activity_id,visibility) VALUES (?,?,?,?,?,?,?,?,?,?,?)',[$ownerId,$date,$center,$season,$competition,$ball,$kind,$notes,$pattern,$activity,$visibility]);
+                $id=(int)$scoreDb->lastInsertId();
+            }
+            foreach ($games as $position=>$game) stmt('INSERT INTO ba_games (session_id,position,score,frames_json,lane_number) VALUES (?,?,?,?,?)',[$id,$position+1,$game['score'],$game['frames'],$game['lane']]);
+            $scoreDb->commit();
+        } catch (Throwable $e) { if($scoreDb->inTransaction())$scoreDb->rollBack(); throw $e; }
+        flash('Speeldag met '.count($games).' games opgeslagen.'); go('sessions');
+    }
+    if ($page==='delete') {
+        $u=require_user(); $id=(int)($_POST['id'] ?? 0);
+        $session=one('SELECT user_id FROM ba_sessions WHERE id=?',[$id]);
+        if (!$session || ((int)$session['user_id'] !== (int)$u['id'] && $u['role']!=='admin')) { http_response_code(403); exit('Geen toegang.'); }
+        stmt('DELETE FROM ba_sessions WHERE id=?',[$id]); flash('Speeldag verwijderd.'); go('sessions');
+    }
+    if ($page==='admin') {
+        admin_only(); $type=(string)($_POST['type'] ?? ''); $name=trim((string)($_POST['name'] ?? ''));
+        $tables=['center'=>'ba_centers','competition'=>'ba_competitions','season'=>'ba_seasons'];
+        if (!isset($tables[$type]) || $name==='' || mb_strlen($name)>150) throw new InvalidArgumentException('Ongeldige naam of categorie.');
+        if ($type==='season') {
+            $start=assert_date((string)($_POST['start_date'] ?? '')); $end=assert_date((string)($_POST['end_date'] ?? ''));
+            if ($end<$start) throw new InvalidArgumentException('Einddatum ligt vóór begindatum.');
+            stmt('INSERT INTO ba_seasons (name,start_date,end_date) VALUES (?,?,?)',[$name,$start,$end]);
+        } else stmt('INSERT INTO '.$tables[$type].' (name) VALUES (?)',[$name]);
+        flash('Item aangemaakt.'); go('admin');
+    }
+    if ($page==='admin_user') {
+        admin_only(); $id=(int)($_POST['id'] ?? 0); $value=(string)($_POST['role'] ?? 'user');
+        if (!in_array($value,['user','admin'],true) || $id<1) throw new InvalidArgumentException('Ongeldige gebruiker of rol.');
+        $me=require_user(); if ($id===(int)$me['id'] && $value!=='admin') throw new InvalidArgumentException('Je kunt je eigen beheerdersrol niet verwijderen.');
+        if ($value!=='admin' && one('SELECT id FROM ba_users WHERE id=? AND mybb_uid=?',[$id,(int)($config['mybb_admin_uid'] ?? 0)])) throw new InvalidArgumentException('De aangewezen MyBB-beheerder mag niet worden gedegradeerd.');
+        stmt('UPDATE ba_users SET role=? WHERE id=?',[$value,$id]); flash('Gebruikersrol bijgewerkt.'); go('admin');
+    }
+    http_response_code(405); exit('Deze actie is niet toegestaan.');
 }
-layout_head(match($page) {
-    'home' => 'Home', 'news' => 'Nieuws & blogs', 'article' => $article['title'] ?? 'Artikel', 'login' => 'Inloggen', 'register' => 'Registreren',
-    'dashboard' => 'Redactie', 'editor' => 'Artikel bewerken', default => 'Bowling Athletes'
-});
-if ($error): ?><div class="wrap"><div class="flash error" role="alert"><?= h($error) ?></div></div><?php endif;
-
-if ($page === 'home'): ?>
-<section class="hero"><div class="wrap hero-grid"><div class="hero-copy"><span class="kicker"><span class="live-dot"></span> HÉT PLATFORM VOOR BOWLINGLIEFHEBBERS</span>
-<?php if ($headline): ?><div class="hero-feature-kicker">UITGELICHT BLOG · <?= h(mb_strtoupper($headline['category'])) ?></div><h1 class="hero-blog-title"><?= h($headline['title']) ?></h1><p><?= h($headline['excerpt']) ?></p><div class="hero-headline-author">Door <?= author_html($headline) ?></div><div class="hero-actions"><a class="btn btn-primary" href="<?= h(site_url('index.php?page=article&slug='.rawurlencode($headline['slug']))) ?>">Lees het blog ↗</a><a class="btn btn-ghost" href="<?= h(site_url('index.php?page=news')) ?>">Andere verhalen →</a></div>
-<?php else: ?><h1>Meer dan<br>alleen <em>bowlen.</em></h1><p>Bowlingnieuws, verhalen achter de sport en inzichten die je spel verder brengen. Van de Nederlandse bowlingbanen tot het internationale podium.</p><div class="hero-actions"><a class="btn btn-primary" href="<?= h(site_url('index.php?page=news')) ?>">Ontdek het laatste nieuws ↗</a></div><?php endif; ?>
-<div class="hero-proof"><span><b>01</b> Nederlands nieuws</span><span><b>02</b> Internationale blik</span><span><b>03</b> Jouw community</span></div></div><div class="hero-art"><div class="hero-image" role="img" aria-label="Bowler van achteren gezien tijdens een worp richting de bowlingpins"><img src="<?= h(site_url('assets/bowler-naar-pins.webp')) ?>" alt="" width="1536" height="1024" fetchpriority="high"><span class="hero-side-label">FOCUS · PASSIE · PRECISIE</span></div><div class="hero-caption"><span class="dot"></span> THE NEXT GENERATION OF BOWLING <span>BA 2.0 / NL</span></div></div></div><div class="hero-bottom-line"></div></section>
-<div class="ticker"><div class="wrap ticker-inner"><span class="ticker-badge">● IN DE SPOTLIGHT</span><?php if ($headline): ?><span><?= h($headline['title']) ?></span><a href="<?= h(site_url('index.php?page=article&slug='.rawurlencode($headline['slug']))) ?>">Lees het blog ↗</a><?php else: ?><span>Binnenkort: het eerste blog op Bowling Athletes 2.0</span><a href="<?= h(site_url('index.php?page=news')) ?>">Alle blogs ↗</a><?php endif; ?></div></div>
-<section class="content-section" id="news"><div class="wrap"><div class="section-heading"><div><div class="eyebrow">01 / NIEUWS & VERHALEN</div><h2>Wat speelt er in<br><em>de bowlingwereld?</em></h2></div><div class="heading-side"><p>Nieuwe perspectieven, grootse prestaties en verhalen die je niet wilt missen.</p><a class="text-link" href="<?= h(site_url('index.php?page=news')) ?>">Alle artikelen bekijken <span>↗</span></a></div></div>
-<?php if ($featured): ?><div class="stories-grid"><?php foreach ($featured as $i => $item) article_card($item, $i === 0); ?></div><?php else: empty_articles(); endif; ?>
-<div class="region-bar"><span>IN DE SPOTLIGHT</span><a href="<?= h(site_url('index.php?page=news&category=Nederland')) ?>">NEDERLAND <b>↗</b></a><a href="<?= h(site_url('index.php?page=news&category=Europa')) ?>">EUROPA <b>↗</b></a><a href="<?= h(site_url('index.php?page=news&category=Verenigde%20Staten')) ?>">VERENIGDE STATEN <b>↗</b></a></div></div></section>
-<section class="improve-section" id="improve"><div class="wrap"><div class="section-heading dark"><div><div class="eyebrow">02 / WORD EEN BETERE BOWLER</div><h2>Kleine aanpassingen.<br><em>Groot verschil.</em></h2></div><p>Bowling is meer dan kracht. Leer de baan lezen, verbeter je herhaalbaarheid en maak slimmere keuzes.</p></div><div class="skill-grid"><div class="skill-card"><span class="skill-number">01 / TECHNIEK</span><span class="skill-icon">◎</span><h3>Release & precisie</h3><p>Een stabiele aanloop, ontspannen release en consequente lijn vormen de basis van elke goede worp.</p><a href="https://bowl.com/coaching" target="_blank" rel="noopener noreferrer">Meer over techniek ↗</a></div><div class="skill-card"><span class="skill-number">02 / STRATEGIE</span><span class="skill-icon">⌖</span><h3>Lees de baan</h3><p>Oliepatronen veranderen het balgedrag. Observeer de reactie en pas je positie stap voor stap aan.</p><a href="https://www.kegel.net/wpa" target="_blank" rel="noopener noreferrer">Verdiep je in oliepatronen ↗</a></div><div class="skill-card"><span class="skill-number">03 / CONSTANTHEID</span><span class="skill-icon">↗</span><h3>Spare game</h3><p>Maak van je spares een wapen met een vaste routine, heldere richtpunten en gerichte training.</p><a href="https://bowl.com/coaching" target="_blank" rel="noopener noreferrer">Train slimmer ↗</a></div></div></div></section>
-<section class="content-section resources-section" id="resources"><div class="wrap"><div class="section-heading"><div><div class="eyebrow">03 / DE BOWLINGWERELD</div><h2>Volg de sport.<br><em>Overal.</em></h2></div><p>Van de competities bij jou in de buurt tot de grootste internationale tours: ontdek de officiële kanalen.</p></div><div class="resource-grid"><a href="https://nbf.bowlen.nl/" target="_blank" rel="noopener noreferrer" class="resource-card"><span class="resource-monogram">NL</span><span class="resource-name">NEDERLAND</span><h3>Nederlandse Bowling Federatie</h3><p>Wedstrijden, competities, evenementen en verenigingen.</p><span class="resource-visit">Bezoek website ↗</span></a><a href="https://europeanbowling.sport/" target="_blank" rel="noopener noreferrer" class="resource-card"><span class="resource-monogram">EU</span><span class="resource-name">EUROPA</span><h3>European Bowling Federation</h3><p>Europese kampioenschappen, kalenders en resultaten.</p><span class="resource-visit">Bezoek website ↗</span></a><a href="https://www.pba.com/" target="_blank" rel="noopener noreferrer" class="resource-card"><span class="resource-monogram">US</span><span class="resource-name">VERENIGDE STATEN</span><h3>Professional Bowlers Association</h3><p>Het professionele Amerikaanse bowlingcircuit.</p><span class="resource-visit">Bezoek website ↗</span></a><a href="https://pwba.com/" target="_blank" rel="noopener noreferrer" class="resource-card"><span class="resource-monogram">W</span><span class="resource-name">DAMESCIRCUIT</span><h3>PWBA Tour</h3><p>Nieuws, speelsters en toernooien uit het damesbowlen.</p><span class="resource-visit">Bezoek website ↗</span></a></div></div></section>
-<section class="community-banner"><div class="wrap community-layout"><div><div class="eyebrow">04 / SAMEN STERKER</div><h2>Jouw passie.<br><em>Onze community.</em></h2><p>Deel ervaringen en ga in gesprek met andere bowlers via het bestaande MyBB-forum. Eén account voor de website en het forum.</p></div><div class="community-actions"><a class="btn btn-primary" href="<?= h(site_url('index.php?page=register')) ?>">Maak een account ↗</a><a class="btn btn-light-outline" href="<?= h(forum_url()) ?>">Naar het forum →</a></div></div></section>
-
-<?php elseif ($page === 'news'): ?>
-<section class="page-hero"><div class="wrap"><div class="eyebrow">DE WERELD VAN DE SPORT</div><h1>Nieuws & <em>blogs.</em></h1><p>Verhalen uit Nederland, Europa en de Verenigde Staten. Geschreven door de redactie van Bowling Athletes 2.0.</p></div></section>
-<section class="content-section"><div class="wrap"><nav class="category-filters" aria-label="Filter nieuws"><a class="<?= empty($category) ? 'selected' : '' ?>" href="<?= h(site_url('index.php?page=news')) ?>">Alles</a><?php foreach(article_categories() as $c): ?><a class="<?= ($category ?? '') === $c ? 'selected' : '' ?>" href="<?= h(site_url('index.php?page=news&category='.rawurlencode($c))) ?>"><?= h($c) ?></a><?php endforeach; ?></nav><?php if ($articles): ?><div class="stories-grid all-stories"><?php foreach ($articles as $item) article_card($item); ?></div><?php else: empty_articles(); endif; ?></div></section>
-
-<?php elseif ($page === 'article'): ?>
-<section class="article-header"><div class="wrap narrow"><a class="back-link" href="<?= h(site_url('index.php?page=news')) ?>">← Terug naar het nieuws</a><div class="eyebrow"><?= h(mb_strtoupper($article['category'])) ?> / BOWLING ATHLETES 2.0</div><h1><?= h($article['title']) ?></h1><p class="article-lead"><?= h($article['excerpt']) ?></p><div class="article-byline">Door <?= author_html($article) ?> <span>•</span> <?= h(article_date($article['published_at'])) ?></div></div></section><section class="article-section"><div class="wrap narrow"><div class="article-body"><?= body_html($article['body']) ?></div><?php if (!empty($article['source_url'])): ?><div class="article-source">Bron of verder lezen: <a rel="nofollow noopener noreferrer" target="_blank" href="<?= h($article['source_url']) ?>"><?= h(parse_url($article['source_url'], PHP_URL_HOST) ?: $article['source_url']) ?> ↗</a></div><?php endif; ?><a class="btn btn-outline-sm" href="<?= h(site_url('index.php?page=news')) ?>">← Meer verhalen</a></div></section>
-
-<?php elseif ($page === 'login' || $page === 'register'): ?>
-<section class="auth-section"><div class="wrap auth-grid"><div class="auth-aside"><div class="eyebrow">JOIN THE COMMUNITY</div><h2>Dit is jouw<br><em>bowlingwereld.</em></h2><p>Eén bestaand MyBB-account voor Bowling Athletes 2.0 en het forum. Je wachtwoord wordt uitsluitend door MyBB verwerkt.</p><div class="auth-pins">● ● ●</div></div><div class="auth-panel"><div class="eyebrow">MYBB ACCOUNT</div><h1><?= $page === 'login' ? 'Inloggen' : 'Registreren' ?><span>.</span></h1>
-<?php if (current_user()): ?><p class="auth-intro">Je bent al aangemeld als <?= h(current_user()['username']) ?>.</p><a class="btn btn-primary form-submit" href="<?= h(site_url('index.php')) ?>">Terug naar de website ↗</a>
-<?php elseif ($page === 'login'): ?><p class="auth-intro">Meld je veilig aan met de inlogpagina van het bestaande MyBB-forum. Keer daarna terug naar de website; je bent hier automatisch ingelogd.</p><a class="btn btn-primary form-submit" href="<?= h(forum_url('member.php?action=login')) ?>">Inloggen met MyBB ↗</a><div class="auth-switch">Nog geen account? <a href="<?= h(site_url('index.php?page=register')) ?>">Registreren →</a></div>
-<?php else: ?><p class="auth-intro">Maak je account rechtstreeks aan in het MyBB-forum. MyBB verzorgt de registratie, activatie en eventuele wachtwoordherstel.</p><a class="btn btn-primary form-submit" href="<?= h(forum_url('member.php?action=register')) ?>">Registreren via MyBB ↗</a><div class="auth-switch">Al geregistreerd? <a href="<?= h(site_url('index.php?page=login')) ?>">Inloggen →</a></div><?php endif; ?></div></div></section>
-
-<?php elseif ($page === 'dashboard'): ?>
-<section class="page-hero compact"><div class="wrap"><div class="eyebrow">BOWLING ATHLETES / REDACTIE</div><h1>Artikel<em>beheer.</em></h1><p><?= is_admin($editor) ? 'Beheer artikelen van alle auteurs.' : 'Schrijf, bewerk en publiceer je eigen artikelen.' ?></p><a class="btn btn-primary" href="<?= h(site_url('index.php?page=editor')) ?>">+ Nieuw artikel</a></div></section><section class="content-section dashboard-section"><div class="wrap"><div class="dashboard-head"><h2>Artikelen</h2><span><?= count($mine) ?> items</span></div><div class="dashboard-table"><?php if (!$mine): ?><p class="muted">Er zijn nog geen artikelen. Maak je eerste blogbericht.</p><?php endif; ?><?php foreach($mine as $item): ?><div class="dashboard-row"><div><span class="dash-status <?= h($item['status']) ?>"><?= $item['status'] === 'published' ? 'Gepubliceerd' : 'Concept' ?></span><h3><?= h($item['title']) ?></h3><p><?= h($item['category']) ?> · <?= h($item['author_name'] ?? 'Onbekend') ?> · <?= h(article_date($item['updated_at'])) ?><?php if ((int)$item['id'] === $headlineId): ?> · ★ Voorpagina-headline<?php endif; ?></p></div><div class="dash-actions"><a class="btn btn-outline-sm" href="<?= h(site_url('index.php?page=editor&id='.$item['id'])) ?>">Bewerken</a><form method="post" action="<?= h(site_url('index.php?page=dashboard&action=delete_article')) ?>" data-confirm="Dit artikel echt verwijderen?"><?= csrf_field() ?><input type="hidden" name="id" value="<?= (int)$item['id'] ?>"><button class="btn btn-danger" type="submit">Verwijderen</button></form></div></div><?php endforeach; ?></div></div></section>
-
-<?php elseif ($page === 'editor'): ?>
-<section class="page-hero compact"><div class="wrap"><div class="eyebrow">BOWLING ATHLETES / REDACTIE</div><h1><?= $article ? 'Bewerk je' : 'Schrijf een' ?> <em>artikel.</em></h1><p>Maak een verhaal en kies of het als concept bewaard of direct gepubliceerd wordt.</p></div></section><section class="content-section editor-section"><div class="wrap editor-wrap"><a class="back-link" href="<?= h(site_url('index.php?page=dashboard')) ?>">← Terug naar de redactie</a><form class="site-form editor-form" action="<?= h(site_url('index.php?page=editor&action=save_article')) ?>" method="post"><?= csrf_field() ?><input type="hidden" name="id" value="<?= (int)($article['id'] ?? 0) ?>">
-<?php if (!$article || (int)$article['author_uid'] === (int)$editor['uid']): ?><label class="field"><span>Naam auteur (optioneel; leeg = MyBB-gebruikersnaam)</span><input type="text" name="author_display_name" maxlength="120" value="<?= h((string)($_POST['author_display_name'] ?? $displayName)) ?>" placeholder="Je echte naam"></label><?php else: ?><p class="form-hint">De auteursnaam wordt door de oorspronkelijke auteur beheerd.</p><?php endif; ?>
-<?php field('title','Titel','text',(string)($article['title'] ?? ($_POST['title'] ?? '')),'required maxlength="180" minlength="5"'); ?>
-<label class="field"><span>Categorie</span><select name="category" required><?php foreach(article_categories() as $cat): ?><option value="<?= h($cat) ?>" <?= ($article['category'] ?? ($_POST['category'] ?? 'Nederland')) === $cat ? 'selected' : '' ?>><?= h($cat) ?></option><?php endforeach; ?></select></label>
-<label class="field"><span>Korte samenvatting (25–350 tekens)</span><textarea name="excerpt" required minlength="25" maxlength="350" rows="3"><?= h((string)($article['excerpt'] ?? ($_POST['excerpt'] ?? ''))) ?></textarea></label>
-<label class="field"><span>Artikeltekst (minimaal 80 tekens)</span><textarea name="body" required minlength="80" maxlength="60000" rows="16" placeholder="Schrijf in alinea's. Lege regels scheiden alinea's."><?= h((string)($article['body'] ?? ($_POST['body'] ?? ''))) ?></textarea></label>
-<?php field('source_url','Bronlink (optioneel; https://...)','url',(string)($article['source_url'] ?? ($_POST['source_url'] ?? '')),'maxlength="500" placeholder="https://..."'); ?>
-<label class="field"><span>Status</span><select name="status"><option value="draft" <?= ($article['status'] ?? ($_POST['status'] ?? 'draft')) === 'draft' ? 'selected' : '' ?>>Concept — alleen zichtbaar in de redactie</option><option value="published" <?= ($article['status'] ?? ($_POST['status'] ?? 'draft')) === 'published' ? 'selected' : '' ?>>Publiceren — zichtbaar op de website</option></select></label>
-<label class="headline-checkbox"><input type="checkbox" name="is_headline" value="1" <?= (isset($_POST['is_headline']) ? $_POST['is_headline'] === '1' : ($article && (int)$article['id'] === $headlineId)) ? 'checked' : '' ?>><span>Toon dit gepubliceerde blog als headline op de voorpagina (vervangt de vorige)</span></label>
-<p class="form-hint">De forum-nickname en eventuele avatar worden automatisch uit je MyBB-profiel geladen. Een headline moet gepubliceerd zijn. Artikelen worden veilig als platte tekst weergegeven. HTML en scripts worden niet uitgevoerd.</p><div class="form-buttons"><button class="btn btn-primary" type="submit">Artikel opslaan ↗</button><a class="btn btn-outline-sm" href="<?= h(site_url('index.php?page=dashboard')) ?>">Annuleren</a><?php if ($article && $article['status'] === 'published'): ?><a class="text-link" href="<?= h(site_url('index.php?page=article&slug='.$article['slug'])) ?>">Bekijk publicatie ↗</a><?php endif; ?></div></form></div></section>
-
-<?php else: ?><section class="content-section"><div class="wrap empty-state"><h1><?= $page === 'service_error' ? 'Dienst tijdelijk niet beschikbaar' : ($page === 'permission_error' ? 'Geen toegang' : 'Pagina niet gevonden') ?></h1><p><?= $page === 'service_error' ? 'Controleer of de database bereikbaar is en ba_site.sql is geïmporteerd.' : ($error ?: 'Deze pagina bestaat niet of is niet beschikbaar.') ?></p><a class="btn btn-primary" href="<?= h(site_url('index.php')) ?>">Terug naar de homepage</a></div></section><?php endif;
-layout_foot();
+function field(string $name, string $label, string $type='text', string $value='', string $extra=''): void { echo '<label>'.h($label).'<input name="'.h($name).'" type="'.h($type).'" value="'.h($value).'" '.$extra.'></label>'; }
+function select_box(string $name, string $label, array $items, ?int $selected): void {
+    echo '<label>'.h($label).'<select name="'.h($name).'"><option value="">— Geen —</option>';
+    foreach ($items as $x) echo '<option value="'.(int)$x['id'].'" '.((int)$x['id']===$selected?'selected':'').'>'.h($x['name']).'</option>';
+    echo '</select></label>';
+}
+$u=current_user();
+$authMode='mybb';
+switch ($page) {
+case 'home':
+    layout_start('Bowling Athletes 2.0');
+    $headline=content_articles('', '', 1);
+    echo '<section class="hero home-hero"><div><p class="eyebrow">HÉT PLATFORM VOOR BOWLINGLIEFHEBBERS</p><h2>'.($headline && !empty($headline[0]['is_headline'])?h($headline[0]['title']):'Meer dan alleen bowlen.').'</h2><p>'.($headline && !empty($headline[0]['is_headline'])?h($headline[0]['summary']):'Bowlingnieuws, persoonlijke verhalen, praktische links en alle scores op één plek.').'</p><div class="hero-buttons"><a class="button" href="'.url('news').'">Nieuws & blogs →</a><a class="button subtle" href="'.url('score').'">Score Tracker →</a></div></div><div class="hero-image"><img src="'.h(asset_url('bowler-naar-pins.webp')).'" alt="Bowler in actie op een bowlingbaan"></div></section>';
+    content_home();
+    $totals=one("SELECT COUNT(DISTINCT CASE WHEN s.visibility='public' AND u.visibility='public' THEN s.id END) AS sessions, SUM(CASE WHEN s.visibility='public' AND u.visibility='public' AND g.id IS NOT NULL THEN 1 ELSE 0 END) AS games,ROUND(AVG(CASE WHEN s.visibility='public' AND u.visibility='public' THEN g.score END),2) AS average_score FROM ba_sessions s JOIN ba_users u ON u.id=s.user_id LEFT JOIN ba_games g ON g.session_id=s.id");
+    $centerCount=one('SELECT COUNT(*) AS n FROM ba_centers');$patternCount=one('SELECT COUNT(*) AS n FROM ba_patterns');
+    echo '<section class="section-title"><div><span class="eyebrow">04 / SCORE TRACKER</span><h2>De scoremodule in cijfers</h2></div><a href="'.url('score').'">Naar de scores →</a></section><div class="metrics">';
+    foreach(['Gedeelde games'=>(int)$totals['games'],'Gedeelde speeldagen'=>(int)$totals['sessions'],'Gem. gedeelde scores'=>number($totals['average_score']===null?null:(float)$totals['average_score']),'Bowlingcentra'=>(int)$centerCount['n'],'Oliepatronen'=>(int)$patternCount['n']] as $label=>$value)echo '<div><small>'.h($label).'</small><strong>'.h((string)$value).'</strong></div>';
+    echo '</div>';
+    break;
+case 'news':
+    content_news_page();break;
+case 'article':
+    content_article_page();break;
+case 'links':
+    layout_start('Bowlinglinks');echo '<p>Organisaties, tours en bronnen voor bowlers.</p>';content_links_block();break;
+case 'forum':
+    header('Location: '.forum_href(),true,302);exit;
+case 'admin_content':
+    content_admin();break;
+case 'score':
+    layout_start('Bowling Score Tracker');
+    echo '<section class="panel"><h2>Scores en statistieken</h2><p>Bekijk openbare scores en ranglijsten zonder account. Om je eigen scores in te voeren of je dashboard te bekijken moet je inloggen.</p><p><a class="button" href="'.url('leaderboard').'">Openbare ranglijsten</a> ';
+    echo $u?'<a class="button" href="'.url('edit').'">Scores invoeren</a>':'<a class="button" href="'.url('login').'">Inloggen</a> <a href="'.url('register').'">Registreren</a>';
+    echo '</p></section><p><a href="'.url('catalog').'">Doorzoek bowlingcentra en oliepatronen →</a></p>';
+    break;
+case 'catalog':
+    layout_start('Bowlingcentra en oliepatronen');catalog_view(false);
+    break;
+case 'register':
+    if ($u) go('dashboard');
+    header('Location: '.forum_href().'member.php?action=register',true,302);exit;
+case 'login':
+    if ($u) go('dashboard');
+    header('Location: '.forum_href().'member.php?action=login',true,302);exit;
+case 'dashboard':
+    $u=require_user(); $seasonId=isset($_GET['season']) && ctype_digit((string)$_GET['season']) ? (int)$_GET['season'] : null;
+    $seasons=all('SELECT * FROM ba_seasons ORDER BY start_date DESC');
+    if ($seasonId && !one('SELECT id FROM ba_seasons WHERE id=?',[$seasonId])) $seasonId=null;
+    $st=stats((int)$u['id'],$seasonId);
+    layout_start('Mijn dashboard');
+    echo '<p>Welkom, <strong>'.h($u['username']).'</strong>. <a class="button" href="'.url('edit').'">+ Nieuwe speeldag</a></p>';
+    echo '<form method="get" class="inline"><input type="hidden" name="p" value="dashboard"><label>Seizoen <select name="season"><option value="">Alle seizoenen</option>';
+    foreach($seasons as $s) echo '<option value="'.$s['id'].'" '.($seasonId===(int)$s['id']?'selected':'').'>'.h($s['name']).'</option>';
+    echo '</select></label><button>Filter</button></form>';
+    echo '<div class="metrics">';
+    foreach(['Games'=>$st['count'],'Gemiddelde (ongewogen)'=>number($st['avg']),'Seizoensgemiddelde (gewogen)'=>number($st['weighted_avg']),'Beste game'=>$st['max']??'–','Laagste game'=>$st['min']??'–','Pins'=>$st['pins'],'200+ games'=>$st['over200']] as $label=>$value) echo '<div><small>'.h($label).'</small><strong>'.h((string)$value).'</strong></div>';
+    echo '</div><section class="panel"><h2>Scoreontwikkeling</h2>'.trend($st['running']).'</section><section class="panel"><h2>Hoogste series (binnen één speeldag)</h2><div class="metrics">';
+    foreach($st['series'] as $n=>$v) echo '<div><small>'.$n.' games</small><strong>'.($v===null?'–':$v).'</strong></div>';
+    echo '</div></section><p><a href="'.url('sessions').'">Bekijk of bewerk alle speeldagen →</a></p>';
+    break;
+case 'sessions':
+    $u=require_user();
+    $sessions=all('SELECT s.*,c.name AS center,COALESCE(SUM(g.score),0) AS total,COUNT(g.id) AS games FROM ba_sessions s LEFT JOIN ba_centers c ON c.id=s.center_id LEFT JOIN ba_games g ON g.session_id=s.id WHERE s.user_id=? GROUP BY s.id,c.name ORDER BY s.played_on DESC,s.id DESC LIMIT 500',[$u['id']]);
+    layout_start('Mijn speeldagen');
+    echo '<p><a class="button" href="'.url('edit').'">+ Speeldag toevoegen</a></p><div class="table-scroll"><table><thead><tr><th>Datum</th><th>Type</th><th>Bowlingcentrum</th><th>Games</th><th>Totaal</th><th>Gem.</th><th>Acties</th></tr></thead><tbody>';
+    foreach($sessions as $s) {
+        echo '<tr><td>'.h($s['played_on']).'</td><td>'.h($s['kind']).'</td><td>'.h($s['center'] ?? '—').'</td><td>'.$s['games'].'</td><td>'.$s['total'].'</td><td>'.number($s['games']?(float)$s['total']/(int)$s['games']:null).'</td><td><a href="'.url('edit',['id'=>$s['id']]).'">Bewerken</a> ';
+        echo '<form method="post" action="'.url('delete').'" class="inline" onsubmit="return confirm(\'Speeldag definitief verwijderen?\')">'.csrf_field().'<input type="hidden" name="id" value="'.(int)$s['id'].'"><button class="danger">Verwijderen</button></form></td></tr>';
+    }
+    echo '</tbody></table></div>'; if (!$sessions) echo '<p>Nog geen scores opgeslagen.</p>';
+    break;
+case 'edit':
+    $u=require_user(); $id=(int)($_GET['id'] ?? 0);
+    $s=$id?one('SELECT * FROM ba_sessions WHERE id=?',[$id]):null;
+    if ($id && (!$s || ((int)$s['user_id']!==(int)$u['id'] && $u['role']!=='admin'))) { http_response_code(403); exit('Geen toegang.'); }
+    $games=$s?all('SELECT * FROM ba_games WHERE session_id=? ORDER BY position',[$id]):[];
+    $centers=all('SELECT * FROM ba_centers ORDER BY name'); $seasons=all('SELECT * FROM ba_seasons ORDER BY start_date DESC'); $competitions=all('SELECT * FROM ba_competitions ORDER BY name');
+    $patterns=all('SELECT * FROM ba_patterns ORDER BY name');$activities=all('SELECT * FROM ba_activities ORDER BY name');
+    $owner=$s ? (int)$s['user_id'] : (int)$u['id']; $balls=all('SELECT * FROM ba_balls WHERE user_id=? ORDER BY name',[$owner]);
+    layout_start($s?'Speeldag bewerken':'Speeldag toevoegen');
+    echo '<div class="notice">Kies per game tussen eindscore en frames. Frame-invoer: 10 bij strike, 7,3 bij spare, 9,0 bij open frame. Voor frame 10 bijvoorbeeld 10,10,10 of 7,3,8. Maximaal 12 games per speeldag.</div>';
+    echo '<form method="post" action="'.h(url('edit',$s?['id'=>(int)$s['id']]:[])).'" class="panel" id="score-form">'.csrf_field().'<div class="grid">';
+    field('played_on','Speeldatum','date',$s['played_on'] ?? date('Y-m-d'),'required');
+    echo '<label>Type <select name="kind"><option value="competition" '.(($s['kind']??'competition')==='competition'?'selected':'').'>Competitie</option><option value="training" '.(($s['kind']??'')==='training'?'selected':'').'>Training</option></select></label>';
+    echo '<label>Score delen <select name="visibility"><option value="public" '.(($s['visibility']??'public')==='public'?'selected':'').'>Toestaan</option><option value="private" '.(($s['visibility']??'public')==='private'?'selected':'').'>Niet delen</option></select></label>';
+    select_box('activity_id','Activiteit',$activities,isset($s['activity_id'])?(int)$s['activity_id']:(int)(one("SELECT id FROM ba_activities WHERE name='Huisleague'")['id']??0));
+    catalog_input('ba_centers','center_name','Bowlingcentrum (typ om te zoeken)',$centers,isset($s['center_id'])?(int)$s['center_id']:null);
+    catalog_input('ba_patterns','pattern_name','Oliepatroon (typ om te zoeken)',$patterns,isset($s['pattern_id'])?(int)$s['pattern_id']:null);
+    select_box('season_id','Seizoen',$seasons,isset($s['season_id'])?(int)$s['season_id']:null);
+    select_box('competition_id','Competitie',$competitions,isset($s['competition_id'])?(int)$s['competition_id']:null);
+    select_box('ball_id','Bowlingbal',$balls,isset($s['ball_id'])?(int)$s['ball_id']:null);
+    echo '</div><p>Ontbreekt een centrum of patroon? <a href="'.url('catalog').'">Voeg het toe aan de catalogus</a>.</p><label>Opmerkingen <textarea name="notes" maxlength="2000" rows="3">'.h($s['notes']??'').'</textarea></label><h2>Games</h2><div id="games">';
+    foreach($games as $i=>$g) {
+        $frames=$g['frames_json'] ? json_decode($g['frames_json'],true) : null;
+        $mode=$frames?'frames':'total';
+        echo '<div class="game-card" data-index="'.$i.'"><div class="game-heading"><strong>Game '.($i+1).'</strong> <button type="button" class="subtle remove-game">Verwijder game</button></div>';
+        echo '<label>Invoermethode <select class="mode" name="games['.$i.'][mode]"><option value="total" '.($mode==='total'?'selected':'').'>Eindscore</option><option value="frames" '.($mode==='frames'?'selected':'').'>Per frame</option></select></label>';
+        echo '<label>Baannummer (optioneel) <input type="number" name="games['.$i.'][lane_number]" min="1" max="999" value="'.h((string)($g['lane_number']??'')).'"></label>';
+        echo '<div class="total-box"><label>Score (0-300) <input type="number" min="0" max="300" name="games['.$i.'][score]" value="'.(int)$g['score'].'"></label></div><div class="frames-box"><div class="frames-grid">';
+        for($f=0;$f<10;$f++) echo '<label>Frame '.($f+1).'<input name="games['.$i.'][frames]['.$f.']" value="'.h($frames?implode(',',$frames[$f]):'').'" placeholder="'.($f===9?'10,10,10':'7,3').'"></label>';
+        echo '</div><p class="computed"></p></div></div>';
+    }
+    echo '</div><div class="actions"><button type="button" id="add-game" class="subtle">+ Game toevoegen</button><button type="submit">Speeldag opslaan</button></div></form>';
+    echo '<script src="'.h(asset_url('bowling.js')).'" defer></script><script src="'.h(asset_url('scores.js')).'" defer></script>';
+    break;
+case 'profile':
+    $u=require_user(); layout_start('Mijn profiel en privacy');
+    echo '<div class="panel"><p><strong>Gebruikersnaam:</strong> '.h($u['username']).'</p><p><strong>E-mail:</strong> '.h($authMode==='mybb'?'Beheerd in MyBB':$u['email']).'</p><form method="post" action="'.url('profile').'">'.csrf_field().'<label>Mijn scores op ranglijsten <select name="visibility"><option value="private" '.($u['visibility']==='private'?'selected':'').'>Privé</option><option value="public" '.($u['visibility']==='public'?'selected':'').'>Openbaar (standaard)</option></select></label><button>Privacy opslaan</button></form></div>';
+    echo '<div class="panel"><h2>Mijn bowlingballen</h2><form method="post" action="'.url('balls').'" class="inline">'.csrf_field(); field('name','Bal toevoegen','text','','required maxlength="100"'); echo '<button>Toevoegen</button></form><ul>';
+    foreach(all('SELECT name FROM ba_balls WHERE user_id=? ORDER BY name',[$u['id']]) as $ball) echo '<li>'.h($ball['name']).'</li>';
+    echo '</ul></div>';
+    break;
+case 'leaderboard':
+    layout_start('Openbare ranglijsten');
+    $rows=all("SELECT u.id,u.username,COUNT(g.id) AS games,ROUND(AVG(g.score),2) AS average_score,MAX(g.score) AS max_score, SUM(CASE WHEN g.score>=200 THEN 1 ELSE 0 END) AS games200 FROM ba_users u JOIN ba_sessions s ON s.user_id=u.id JOIN ba_games g ON g.session_id=s.id WHERE u.visibility='public' AND s.visibility='public' GROUP BY u.id,u.username ORDER BY average_score DESC,u.username LIMIT 100");
+    echo '<p>Alleen bowlers met een openbaar profiel én gedeelde speeldagen verschijnen hier. Voor het gemiddelde geldt geen minimumaantal games.</p><div class="table-scroll"><table><thead><tr><th>Bowler</th><th>Games</th><th>Gemiddelde</th><th>Hoogste game</th><th>200+ games</th></tr></thead><tbody>';
+    foreach($rows as $r) echo '<tr><td>'.h($r['username']).'</td><td>'.$r['games'].'</td><td>'.number((float)$r['average_score']).'</td><td>'.$r['max_score'].'</td><td>'.$r['games200'].'</td></tr>';
+    echo '</tbody></table></div>'; if (!$rows) echo '<p>Nog geen openbare scores beschikbaar.</p>';
+    break;
+case 'admin':
+    admin_only(); layout_start('Beheer');
+    echo '<p><a class="button" href="'.url('catalog').'">Catalogus bekijken</a> <a class="button" href="'.url('admin_content').'">Nieuws, blog en links beheren</a></p>';
+    if(isset($_GET['edit_center'])){ $item=one('SELECT * FROM ba_centers WHERE id=?',[(int)$_GET['edit_center']]);if($item)center_form($item); }
+    if(isset($_GET['edit_pattern'])){ $item=one('SELECT * FROM ba_patterns WHERE id=?',[(int)$_GET['edit_pattern']]);if($item)pattern_form($item); }
+    echo '<div class="cards">';
+    foreach(['competition'=>'Competitie','season'=>'Seizoen'] as $type=>$label) {
+        echo '<form class="panel" method="post" action="'.url('admin').'">'.csrf_field().'<h2>'.h($label).' toevoegen</h2><input type="hidden" name="type" value="'.h($type).'">';
+        field('name','Naam','text','','required maxlength="150"');
+        if ($type==='season') { field('start_date','Begindatum','date','','required'); field('end_date','Einddatum','date','','required'); }
+        echo '<button>Toevoegen</button></form>';
+    }
+    echo '</div>';
+    [$sport,$challenge]=ratio_limits();echo '<section class="panel"><h2>Ratio-grenzen</h2><p>Sport: ratio kleiner dan sportgrens; Challenge: vanaf sportgrens tot onder challengegrens; Recreational: vanaf challengegrens. Training is handmatig.</p><form method="post" action="'.url('ratio_save').'" class="grid">'.csrf_field();field('sport_limit','Start Challenge (standaard 4:1)','number',(string)$sport,'required min="0.01" step="0.01"');field('challenge_limit','Start Recreational (standaard 8:1)','number',(string)$challenge,'required min="0.01" step="0.01"');echo '<button>Ratio-grenzen opslaan</button></form></section>';
+    echo '<section class="panel"><h2>Activiteiten en scoreweging</h2><p>Een activiteit met 0× telt niet mee in het gewogen gemiddelde. Wijzigingen gelden voor bestaande scores.</p>';
+    foreach(all('SELECT * FROM ba_activities ORDER BY id') as $a){echo '<form class="inline weight-row" method="post" action="'.url('activity_save').'">'.csrf_field().'<input type="hidden" name="id" value="'.(int)$a['id'].'">';field('name','Activiteit','text',$a['name'],'required maxlength="100"');field('weight','Gewicht','number',(string)$a['weight'],'required min="0" max="999.99" step="0.01"');echo '<button>Opslaan</button></form><form class="inline" method="post" action="'.url('activity_delete').'" onsubmit="return confirm(\'Activiteit verwijderen?\')">'.csrf_field().'<input type="hidden" name="id" value="'.(int)$a['id'].'"><button class="danger">Verwijderen als ongebruikt</button></form>'; }
+    echo '<form method="post" action="'.url('activity_save').'" class="inline">'.csrf_field();field('name','Nieuwe activiteit','text','','required maxlength="100"');field('weight','Gewicht','number','1','required min="0" max="999.99" step="0.01"');echo '<button>Toevoegen</button></form></section>';
+    echo '<section class="panel"><h2>Bowlingcentra en oliepatronen beheren</h2><p>Voor het wijzigen of verwijderen van catalogusitems en het bekijken van alle items: <a href="'.url('admin_catalog').'">Open beheer catalogus →</a></p></section>';
+    echo '<section class="panel"><h2>Gebruikers</h2><div class="table-scroll"><table><tr><th>Account</th><th>Rol</th><th>Zichtbaarheid</th><th>Wijzigen</th></tr>';
+    foreach(all('SELECT id,username,role,visibility FROM ba_users ORDER BY id DESC LIMIT 500') as $person) {
+        echo '<tr><td>'.h($person['username']).'</td><td>'.h($person['role']).'</td><td>'.h($person['visibility']).'</td><td><form method="post" action="'.url('admin_user').'" class="inline">'.csrf_field().'<input type="hidden" name="id" value="'.$person['id'].'"><select name="role"><option value="user" '.($person['role']==='user'?'selected':'').'>Gebruiker</option><option value="admin" '.($person['role']==='admin'?'selected':'').'>Beheerder</option></select><button>Opslaan</button></form></td></tr>';
+    }
+    echo '</table></div></section><section class="panel"><h2>Speeldagen beheren</h2><p>Je kunt als beheerder foutieve scores corrigeren of een speeldag verwijderen.</p><div class="table-scroll"><table><tr><th>Bowler</th><th>Datum</th><th>Games</th><th>Acties</th></tr>';
+    foreach(all('SELECT s.id,s.played_on,u.username,COUNT(g.id) AS games FROM ba_sessions s JOIN ba_users u ON u.id=s.user_id LEFT JOIN ba_games g ON g.session_id=s.id GROUP BY s.id,s.played_on,u.username ORDER BY s.id DESC LIMIT 500') as $session) {
+        echo '<tr><td>'.h($session['username']).'</td><td>'.h($session['played_on']).'</td><td>'.$session['games'].'</td><td><a href="'.url('edit',['id'=>$session['id']]).'">Corrigeren</a> <form method="post" action="'.url('delete').'" class="inline" onsubmit="return confirm(\'Speeldag definitief verwijderen?\')">'.csrf_field().'<input type="hidden" name="id" value="'.$session['id'].'"><button class="danger">Verwijderen</button></form></td></tr>';
+    }
+    echo '</table></div></section>';
+    break;
+case 'admin_catalog':
+    admin_only();layout_start('Catalogus beheren');
+    if(isset($_GET['edit_center'])){ $item=one('SELECT * FROM ba_centers WHERE id=?',[(int)$_GET['edit_center']]);if($item)center_form($item); }
+    if(isset($_GET['edit_pattern'])){ $item=one('SELECT * FROM ba_patterns WHERE id=?',[(int)$_GET['edit_pattern']]);if($item)pattern_form($item); }
+    catalog_view(true);
+    break;
+case 'privacy':
+    layout_start('Privacy en persoonsgegevens');
+    echo '<section class="panel"><p>We bewaren accountgegevens en de scores die je zelf invoert. Nieuwe profielen staan standaard op openbaar; je kunt dit uitschakelen. Ranglijsten tonen alleen resultaten van openbare profielen én speeldagen waarvoor delen is toegestaan. Scores en notities zijn alleen voor jou beschikbaar in je privéoverzicht.</p><p>Je kunt speeldagen zelf wijzigen of verwijderen. Voor het verwijderen van je volledige account en gegevens neem je contact op met de beheerder van deze website. Maak met de beheerder afspraken over de wettelijke privacyverklaring, bewaartermijn en contactgegevens voordat de site live gaat.</p></section>';
+    break;
+default: http_response_code(404); layout_start('Pagina niet gevonden'); echo '<p>Deze pagina bestaat niet.</p>';
+}
+layout_end();
