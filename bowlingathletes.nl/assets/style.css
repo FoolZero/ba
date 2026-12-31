@@ -28,3 +28,32 @@
 .admin-row{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding:11px 0}.admin-row small{display:block;color:var(--muted)}.admin-row form{margin:0}
 details{border-bottom:1px solid var(--line);padding:9px 0}summary{cursor:pointer;font-weight:700}details form{padding:15px 0}.check{display:flex;align-items:center;gap:12px}.check input{width:auto}
 @media(max-width:780px){.home-hero{grid-template-columns:1fr}.home-hero .hero-image{max-height:260px}.home-hero img{min-height:260px}.section-title{align-items:flex-start;flex-direction:column}.community-banner{padding:27px}}
+/* Interactive ten-pin rack: top row is 7–10, head pin 1 is closest to the bowler. */
+.pin-editor{margin:12px 0 18px;max-width:100%}
+.pin-frames{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:5px;margin-bottom:12px}
+.pin-frames .pin-frame{font-size:.82rem;min-width:0;padding:9px 3px;background:#263b52;color:#eaf1f9;border:1px solid #47617b;overflow-wrap:anywhere}
+.pin-frames .pin-frame.active{background:var(--accent);color:#0b242a;border-color:var(--accent)}
+.pin-panel{padding:18px;border:1px solid #46617d;background:#101f33;border-radius:12px}
+.pin-panel h3{margin:0 0 9px}
+.pin-rolls,.pin-actions{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.pin-rolls .selected{background:var(--accent);color:#0b242a}
+.pin-rack{margin:16px auto;max-width:320px;padding:12px 0;display:flex;flex-direction:column;gap:8px;background:radial-gradient(ellipse at 50% 20%,#304359 0%,#162438 75%);border-radius:12px}
+.pin-row{display:flex;justify-content:center;gap:13px}
+.pin-row .pin{display:flex;align-items:center;justify-content:center;width:50px;height:50px;padding:0;border-radius:50%;border:3px solid #b32739;background:linear-gradient(150deg,#fff 0%,#dce9ef 100%);color:#112335;box-shadow:0 3px 5px #071220;font-weight:800}
+.pin-row .pin.fallen{border-color:#50ddba;background:linear-gradient(150deg,#7ef9d5,#2b927e);color:#05271f;transform:rotate(-12deg)}
+.pin-row .pin.absent{background:#3a4b5d;border-color:#53667a;color:#a7b7c6;opacity:.46;box-shadow:none;cursor:not-allowed}
+.pin-panel button:disabled{opacity:.45;cursor:not-allowed}
+.pin-status{margin:8px 0;color:var(--text);font-weight:700}
+.pin-hint,.pin-legend{font-size:.85rem;margin:8px 0;color:var(--muted)}
+.manual-frames{margin:12px 0;border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+.manual-frames .frames-grid{margin-top:14px}
+.manual-frames input{min-width:0}
+@media(max-width:800px){.pin-frames{grid-template-columns:repeat(5,minmax(0,1fr))}}
+@media(max-width:420px){.pin-row{gap:8px}.pin-row .pin{width:46px;height:46px}.pin-panel{padding:12px}.pin-actions button{font-size:.88rem}}
+
+/* Bowling notation: separate throws with a small gap; ring the second throw after a split. */
+.pin-frames .pin-frame{display:flex;flex-direction:column;align-items:center;gap:4px;min-height:62px}
+.frame-notation{display:inline-flex;align-items:center;justify-content:center;gap:.24em;min-height:1.4em;white-space:nowrap}
+.frame-symbol{display:inline-flex;align-items:center;justify-content:center;min-width:.65em;font-weight:800;font-variant-numeric:tabular-nums}
+.split-symbol{border:2px solid currentColor;border-radius:50%;width:1.35em;height:1.35em;flex-shrink:0}
+.pin-actions button[data-pin-action="confirm"]{background:var(--accent);color:#0b242a}

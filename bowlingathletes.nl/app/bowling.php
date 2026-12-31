@@ -40,3 +40,48 @@ function bowling_score(array $fields): array {
     if ($score > 300) throw new InvalidArgumentException('De totaalscore is onmogelijk.');
     return ['score' => $score, 'frames' => $frames];
 }
+
+/** Validate optional physical pinfall per frame; null means the roll numbers have no known pin positions. */
+function bowling_validate_pins(string $json, array $frames): array {
+    try { $data=json_decode($json,true,32,JSON_THROW_ON_ERROR); }
+    catch (JsonException $e) { throw new InvalidArgumentException('Ongeldige pinposities.'); }
+    // 2.1 compatibility: older saves contain a bare array of layouts;
+    // updated saves additionally carry foul indices, without changing numeric scoring.
+    $fouls=[];
+    if (!is_array($data)) throw new InvalidArgumentException('Ongeldige pinposities.');
+    $hasMetadata=!array_is_list($data);
+    if ($hasMetadata) {
+        if (!isset($data['layouts'],$data['fouls']) || !is_array($data['layouts']) || !is_array($data['fouls'])) {
+            throw new InvalidArgumentException('Ongeldige pin- of foulgegevens.');
+        }
+        $fouls=$data['fouls'];
+        $data=$data['layouts'];
+    }
+    if (!is_array($data) || !array_is_list($data) || count($data)!==10) throw new InvalidArgumentException('Pinposities moeten 10 frames bevatten.');
+    if ($hasMetadata && (!array_is_list($fouls) || count($fouls)!==10)) throw new InvalidArgumentException('Foulgegevens moeten 10 frames bevatten.');
+    foreach ($data as $f=>$layouts) {
+        if ($hasMetadata && $fouls[$f]!==null) {
+            $flags=$fouls[$f];
+            if (!is_array($flags) || !array_is_list($flags) || count(array_unique($flags))!==count($flags)) throw new InvalidArgumentException('Ongeldige foulgegevens in frame '.($f+1).'.');
+            foreach ($flags as $r) {
+                if (!is_int($r) || $r<0 || $r>=count($frames[$f]) || $frames[$f][$r]!==0 || $layouts===null) {
+                    throw new InvalidArgumentException('Een foul moet een geregistreerde nulworp zijn in frame '.($f+1).'.');
+                }
+            }
+        }
+        if ($layouts===null) continue;
+        if (!is_array($layouts) || !array_is_list($layouts) || count($layouts)!==count($frames[$f])) throw new InvalidArgumentException('Pinposities komen niet overeen met frame '.($f+1).'.');
+        $seen=[];
+        foreach ($layouts as $roll=>$pins) {
+            if (!is_array($pins) || !array_is_list($pins) || count($pins)!==$frames[$f][$roll]) throw new InvalidArgumentException('Het aantal omgevallen pins klopt niet in frame '.($f+1).'.');
+            // Frame 10 starts a new rack after a strike or spare (also after two strikes).
+            $newRack=$roll===0 || ($f===9 && ($roll===1 && count($layouts[0])===10 || $roll===2 && (count($layouts[1])===10 || count($layouts[0])<10 && count($layouts[0])+count($layouts[1])===10)));
+            if ($newRack) $seen=[];
+            foreach ($pins as $pin) {
+                if (!is_int($pin) || $pin<1 || $pin>10 || in_array($pin,$seen,true)) throw new InvalidArgumentException('Dubbele of ongeldige pin in frame '.($f+1).'.');
+                $seen[]=$pin;
+            }
+        }
+    }
+    return $hasMetadata ? ['layouts'=>$data, 'fouls'=>$fouls] : $data;
+}

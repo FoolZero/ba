@@ -5,7 +5,7 @@ function upgrade_database(PDO $db): void {
     $columns=[
       'ba_centers'=>['city'=>"ALTER TABLE ba_centers ADD city VARCHAR(120) NOT NULL DEFAULT ''",'country'=>"ALTER TABLE ba_centers ADD country CHAR(2) NOT NULL DEFAULT 'NL'",'source_url'=>"ALTER TABLE ba_centers ADD source_url VARCHAR(500) NULL",'added_by'=>"ALTER TABLE ba_centers ADD added_by BIGINT UNSIGNED NULL"],
       'ba_sessions'=>['activity_id'=>"ALTER TABLE ba_sessions ADD activity_id INT UNSIGNED NULL",'pattern_id'=>"ALTER TABLE ba_sessions ADD pattern_id INT UNSIGNED NULL",'visibility'=>"ALTER TABLE ba_sessions ADD visibility ENUM('private','public') NOT NULL DEFAULT 'public'"],
-      'ba_games'=>['lane_number'=>"ALTER TABLE ba_games ADD lane_number SMALLINT UNSIGNED NULL"]
+      'ba_games'=>['pins_json'=>"ALTER TABLE ba_games ADD pins_json TEXT NULL",'lane_number'=>"ALTER TABLE ba_games ADD lane_number SMALLINT UNSIGNED NULL"]
     ];
     foreach($columns as $table=>$defs) foreach($defs as $col=>$sql) {
       $q=$db->prepare('SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?');$q->execute([$table,$col]);

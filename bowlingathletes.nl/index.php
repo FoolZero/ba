@@ -68,11 +68,14 @@ function actions(string $page): void {
                 $frames=$row['frames'] ?? null;
                 if (!is_array($frames)) throw new InvalidArgumentException('Frames ontbreken.');
                 $calc=bowling_score(array_values($frames));
-                $games[]=['score'=>$calc['score'],'frames'=>json_encode($calc['frames'],JSON_THROW_ON_ERROR),'lane'=>$lane];
+                if (isset($row['pins']) && !is_string($row['pins'])) throw new InvalidArgumentException('Ongeldige pinposities.');
+                $pinData=trim($row['pins'] ?? '');
+                $pins=$pinData==='' ? null : bowling_validate_pins($pinData,$calc['frames']);
+                $games[]=['score'=>$calc['score'],'frames'=>json_encode($calc['frames'],JSON_THROW_ON_ERROR),'pins'=>$pins===null?null:json_encode($pins,JSON_THROW_ON_ERROR),'lane'=>$lane];
             } elseif ($mode==='total') {
                 $score=$row['score'] ?? '';
                 if (!is_scalar($score) || !preg_match('/^(?:0|[1-9]\d{0,2})$/',(string)$score) || (int)$score>300) throw new InvalidArgumentException('Scores moeten gehele getallen van 0 tot 300 zijn.');
-                $games[]=['score'=>(int)$score,'frames'=>null,'lane'=>$lane];
+                $games[]=['score'=>(int)$score,'frames'=>null,'pins'=>null,'lane'=>$lane];
             } else throw new InvalidArgumentException('Ongeldige invoermethode.');
         }
         $scoreDb->beginTransaction();
@@ -84,7 +87,7 @@ function actions(string $page): void {
                 stmt('INSERT INTO ba_sessions (user_id,played_on,center_id,season_id,competition_id,ball_id,kind,notes,pattern_id,activity_id,visibility) VALUES (?,?,?,?,?,?,?,?,?,?,?)',[$ownerId,$date,$center,$season,$competition,$ball,$kind,$notes,$pattern,$activity,$visibility]);
                 $id=(int)$scoreDb->lastInsertId();
             }
-            foreach ($games as $position=>$game) stmt('INSERT INTO ba_games (session_id,position,score,frames_json,lane_number) VALUES (?,?,?,?,?)',[$id,$position+1,$game['score'],$game['frames'],$game['lane']]);
+            foreach ($games as $position=>$game) stmt('INSERT INTO ba_games (session_id,position,score,frames_json,pins_json,lane_number) VALUES (?,?,?,?,?,?)',[$id,$position+1,$game['score'],$game['frames'],$game['pins'],$game['lane']]);
             $scoreDb->commit();
         } catch (Throwable $e) { if($scoreDb->inTransaction())$scoreDb->rollBack(); throw $e; }
         flash('Speeldag met '.count($games).' games opgeslagen.'); go('sessions');
@@ -196,7 +199,7 @@ case 'edit':
     $patterns=all('SELECT * FROM ba_patterns ORDER BY name');$activities=all('SELECT * FROM ba_activities ORDER BY name');
     $owner=$s ? (int)$s['user_id'] : (int)$u['id']; $balls=all('SELECT * FROM ba_balls WHERE user_id=? ORDER BY name',[$owner]);
     layout_start($s?'Speeldag bewerken':'Speeldag toevoegen');
-    echo '<div class="notice">Kies per game tussen eindscore en frames. Frame-invoer: 10 bij strike, 7,3 bij spare, 9,0 bij open frame. Voor frame 10 bijvoorbeeld 10,10,10 of 7,3,8. Maximaal 12 games per speeldag.</div>';
+    echo '<div class="notice">Kies per game tussen eindscore en frames. Bij een nieuwe worp zijn standaard alle beschikbare pins omgevallen. Klik alleen de pins aan die blijven staan en bevestig de worp. Gebruik Alles om ↔ Niks om, 0 pins, F (foulline) of Spare bij de tweede worp. In het tiende frame zijn zo nodig bonusworpen beschikbaar. Maximaal 12 games per speeldag.</div>';
     echo '<form method="post" action="'.h(url('edit',$s?['id'=>(int)$s['id']]:[])).'" class="panel" id="score-form">'.csrf_field().'<div class="grid">';
     field('played_on','Speeldatum','date',$s['played_on'] ?? date('Y-m-d'),'required');
     echo '<label>Type <select name="kind"><option value="competition" '.(($s['kind']??'competition')==='competition'?'selected':'').'>Competitie</option><option value="training" '.(($s['kind']??'')==='training'?'selected':'').'>Training</option></select></label>';
@@ -213,13 +216,14 @@ case 'edit':
         $mode=$frames?'frames':'total';
         echo '<div class="game-card" data-index="'.$i.'"><div class="game-heading"><strong>Game '.($i+1).'</strong> <button type="button" class="subtle remove-game">Verwijder game</button></div>';
         echo '<label>Invoermethode <select class="mode" name="games['.$i.'][mode]"><option value="total" '.($mode==='total'?'selected':'').'>Eindscore</option><option value="frames" '.($mode==='frames'?'selected':'').'>Per frame</option></select></label>';
-        echo '<label>Baannummer (optioneel) <input type="number" name="games['.$i.'][lane_number]" min="1" max="999" value="'.h((string)($g['lane_number']??'')).'"></label>';
-        echo '<div class="total-box"><label>Score (0-300) <input type="number" min="0" max="300" name="games['.$i.'][score]" value="'.(int)$g['score'].'"></label></div><div class="frames-box"><div class="frames-grid">';
+        echo '<div class="total-box"><label>Score (0-300) <input type="number" min="0" max="300" name="games['.$i.'][score]" value="'.(int)$g['score'].'"></label></div><div class="frames-box">';
+        echo '<input type="hidden" class="pin-data" name="games['.$i.'][pins]" value="'.h((string)($g['pins_json']??'')).'">';
+        echo '<div class="pin-editor"></div><details class="manual-frames"><summary>Framecijfers handmatig invoeren</summary><div class="frames-grid">';
         for($f=0;$f<10;$f++) echo '<label>Frame '.($f+1).'<input name="games['.$i.'][frames]['.$f.']" value="'.h($frames?implode(',',$frames[$f]):'').'" placeholder="'.($f===9?'10,10,10':'7,3').'"></label>';
-        echo '</div><p class="computed"></p></div></div>';
+        echo '</div></details><p class="computed" aria-live="polite"></p></div><label>Baannummer (optioneel) <input type="number" name="games['.$i.'][lane_number]" min="1" max="999" value="'.h((string)($g['lane_number']??'')).'"></label></div>';
     }
     echo '</div><div class="actions"><button type="button" id="add-game" class="subtle">+ Game toevoegen</button><button type="submit">Speeldag opslaan</button></div></form>';
-    echo '<script src="'.h(asset_url('bowling.js')).'" defer></script><script src="'.h(asset_url('scores.js')).'" defer></script>';
+    echo '<script src="'.h(asset_url('bowling.js')).'" defer></script><script src="'.h(asset_url('pins.js')).'" defer></script><script src="'.h(asset_url('scores.js')).'" defer></script>';
     break;
 case 'profile':
     $u=require_user(); layout_start('Mijn profiel en privacy');
