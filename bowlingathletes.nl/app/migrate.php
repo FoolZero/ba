@@ -1,11 +1,34 @@
 <?php
 declare(strict_types=1);
 // Run only through tools/upgrade.php with an existing DB config and explicit CLI.
+// Target only the configured Bowling Athletes score database, never the MyBB DB.
+function upgrade_pins_column(PDO $db): void {
+    $q = $db->prepare('SELECT DATA_TYPE, IS_NULLABLE, ORDINAL_POSITION FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?');
+    $q->execute(['ba_games', 'frames_json']);
+    $frames = $q->fetch(PDO::FETCH_ASSOC);
+    if ($frames === false) {
+        throw new RuntimeException('ba_games.frames_json ontbreekt; controleer eerst de score-database.');
+    }
+    $q->execute(['ba_games', 'pins_json']);
+    $column = $q->fetch(PDO::FETCH_ASSOC);
+    if ($column === false) {
+        $db->exec('ALTER TABLE ba_games ADD COLUMN pins_json LONGTEXT NULL AFTER frames_json');
+    } elseif (in_array($column['DATA_TYPE'], ['text', 'longtext'], true)
+        && ($column['DATA_TYPE'] !== 'longtext' || $column['IS_NULLABLE'] !== 'YES'
+            || (int)$column['ORDINAL_POSITION'] !== (int)$frames['ORDINAL_POSITION'] + 1)) {
+        // Previous 2.1 packages used TEXT and put the column at the end of ba_games.
+        // Widen/reposition without removing stored pin data; a correct column is left alone.
+        $db->exec('ALTER TABLE ba_games MODIFY COLUMN pins_json LONGTEXT NULL AFTER frames_json');
+    } elseif ($column['DATA_TYPE'] !== 'longtext') {
+        throw new RuntimeException('ba_games.pins_json heeft een onverwacht kolomtype; voer geen automatische wijziging uit.');
+    }
+}
 function upgrade_database(PDO $db): void {
+    upgrade_pins_column($db);
     $columns=[
       'ba_centers'=>['city'=>"ALTER TABLE ba_centers ADD city VARCHAR(120) NOT NULL DEFAULT ''",'country'=>"ALTER TABLE ba_centers ADD country CHAR(2) NOT NULL DEFAULT 'NL'",'source_url'=>"ALTER TABLE ba_centers ADD source_url VARCHAR(500) NULL",'added_by'=>"ALTER TABLE ba_centers ADD added_by BIGINT UNSIGNED NULL"],
       'ba_sessions'=>['activity_id'=>"ALTER TABLE ba_sessions ADD activity_id INT UNSIGNED NULL",'pattern_id'=>"ALTER TABLE ba_sessions ADD pattern_id INT UNSIGNED NULL",'visibility'=>"ALTER TABLE ba_sessions ADD visibility ENUM('private','public') NOT NULL DEFAULT 'public'"],
-      'ba_games'=>['pins_json'=>"ALTER TABLE ba_games ADD pins_json TEXT NULL",'lane_number'=>"ALTER TABLE ba_games ADD lane_number SMALLINT UNSIGNED NULL"]
+      'ba_games'=>['lane_number'=>"ALTER TABLE ba_games ADD lane_number SMALLINT UNSIGNED NULL"]
     ];
     foreach($columns as $table=>$defs) foreach($defs as $col=>$sql) {
       $q=$db->prepare('SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?');$q->execute([$table,$col]);

@@ -118,6 +118,29 @@ function actions(string $page): void {
     }
     http_response_code(405); exit('Deze actie is niet toegestaan.');
 }
+/** Pick an active season by date, without assuming a fixed July/August boundary. */
+function current_season_id(?string $date=null): ?int {
+    $date ??= date('Y-m-d');
+    $row=one('SELECT id FROM ba_seasons WHERE start_date<=? AND end_date>=? ORDER BY start_date DESC,id DESC LIMIT 1',[$date,$date]);
+    return $row ? (int)$row['id'] : null;
+}
+/** Strip only the trailing MyBB UID suffix added to ba_users.username. */
+function bowler_name(string $name): string {
+    return preg_replace('/\s+#\d+$/u','',$name) ?? $name;
+}
+/** Blank season parameter means explicitly all seasons; missing means current. */
+function selected_season_id(): ?int {
+    if (!array_key_exists('season',$_GET)) return current_season_id();
+    if ($_GET['season']==='') return null;
+    if (!is_string($_GET['season']) || !ctype_digit($_GET['season'])) return current_season_id();
+    $id=(int)$_GET['season'];
+    return $id>0 && one('SELECT id FROM ba_seasons WHERE id=?',[$id]) ? $id : current_season_id();
+}
+function season_filter_form(string $page, array $seasons, ?int $selected): void {
+    echo '<form method="get" class="inline"><input type="hidden" name="p" value="'.h($page).'"><label>Seizoen <select name="season"><option value="" '.($selected===null?'selected':'').'>Alle seizoenen</option>';
+    foreach ($seasons as $season) echo '<option value="'.(int)$season['id'].'" '.($selected===(int)$season['id']?'selected':'').'>'.h($season['name']).'</option>';
+    echo '</select></label><button>Filter</button></form>';
+}
 function field(string $name, string $label, string $type='text', string $value='', string $extra=''): void { echo '<label>'.h($label).'<input name="'.h($name).'" type="'.h($type).'" value="'.h($value).'" '.$extra.'></label>'; }
 function select_box(string $name, string $label, array $items, ?int $selected): void {
     echo '<label>'.h($label).'<select name="'.h($name).'"><option value="">— Geen —</option>';
@@ -132,9 +155,45 @@ case 'home':
     $headline=content_articles('', '', 1);
     echo '<section class="hero home-hero"><div><p class="eyebrow">HÉT PLATFORM VOOR BOWLINGLIEFHEBBERS</p><h2>'.($headline && !empty($headline[0]['is_headline'])?h($headline[0]['title']):'Meer dan alleen bowlen.').'</h2><p>'.($headline && !empty($headline[0]['is_headline'])?h($headline[0]['summary']):'Bowlingnieuws, persoonlijke verhalen, praktische links en alle scores op één plek.').'</p><div class="hero-buttons"><a class="button" href="'.url('news').'">Nieuws & blogs →</a><a class="button subtle" href="'.url('score').'">Score Tracker →</a></div></div><div class="hero-image"><img src="'.h(asset_url('bowler-naar-pins.webp')).'" alt="Bowler in actie op een bowlingbaan"></div></section>';
     content_home();
+    // Dates use the server calendar; ISO week runs Monday through Sunday.
+    $weekStart=(new DateTimeImmutable('today'))->modify('monday this week')->format('Y-m-d');
+    $today=date('Y-m-d');
+    $weekEnd=(new DateTimeImmutable('today'))->modify('sunday this week')->format('Y-m-d');
+    $weekly=one("SELECT g.score,g.lane_number,s.played_on,u.username,c.name AS center
+      FROM ba_games g JOIN ba_sessions s ON s.id=g.session_id
+      JOIN ba_users u ON u.id=s.user_id LEFT JOIN ba_centers c ON c.id=s.center_id
+      WHERE u.visibility='public' AND s.visibility='public' AND s.played_on BETWEEN ? AND ?
+      ORDER BY g.score DESC,s.played_on DESC,g.id DESC LIMIT 1",[$weekStart,$today]);
+    echo '<section class="score-highlights" aria-label="Scorehoogtepunten"><div class="section-title"><div><span class="eyebrow">04 / SCORES IN BEELD</span><h2>Op de banen</h2></div><a href="'.url('leaderboard').'">Bekijk ranglijsten →</a></div>';
+    echo '<article class="week-best"><div><span class="eyebrow">🏆 Hoogste game van de week</span><p class="week-dates">'.h(date('d-m',strtotime($weekStart))).' t/m '.h(date('d-m',strtotime($weekEnd))).'</p>';
+    if ($weekly) {
+        echo '<strong class="best-score">'.(int)$weekly['score'].' <small>pins</small></strong><h3>'.h(bowler_name($weekly['username'])).'</h3><p>'.h($weekly['center'] ?: 'Bowlingcentrum niet opgegeven');
+        if ($weekly['lane_number']!==null) echo ' · Baan '.(int)$weekly['lane_number'];
+        echo '</p><p>Gespeeld op '.h(date('d-m-Y',strtotime($weekly['played_on']))).'</p>';
+    } else echo '<p>Er zijn deze week nog geen openbare games geregistreerd.</p>';
+    echo '</div><div class="week-best-art" aria-hidden="true">🎳</div></article>';
+    $recent=all("SELECT s.id,s.played_on,s.kind,u.username,c.name AS center,COUNT(g.id) AS games,
+      SUM(g.score) AS pins,ROUND(AVG(g.score),1) AS avg_score,MAX(g.score) AS best,
+      SUM(CASE WHEN g.score>=200 THEN 1 ELSE 0 END) AS games200
+      FROM ba_sessions s JOIN ba_users u ON u.id=s.user_id
+      JOIN ba_games g ON g.session_id=s.id LEFT JOIN ba_centers c ON c.id=s.center_id
+      WHERE u.visibility='public' AND s.visibility='public' AND s.played_on<=?
+      GROUP BY s.id,s.played_on,s.kind,u.username,c.name
+      ORDER BY s.played_on DESC,s.id DESC LIMIT 6",[$today]);
+    echo '<h3 class="score-subtitle">Recente scoreprestaties</h3><div class="score-update-grid">';
+    foreach ($recent as $r) {
+        echo '<article class="score-update"><div class="score-update-top"><span>'.h(date('d-m-Y',strtotime($r['played_on']))).'</span><span>'.($r['kind']==='training'?'Training':'Competitie').'</span></div>';
+        echo '<h4>'.h(bowler_name($r['username'])).'</h4><p>'.h($r['center'] ?: 'Bowlingcentrum niet opgegeven').'</p>';
+        echo '<div class="score-facts"><span><b>'.(int)$r['best'].'</b> hoogste game</span><span><b>'.number((float)$r['avg_score'],1).'</b> gemiddeld</span></div>';
+        echo '<p class="score-foot">'.(int)$r['games'].' games · '.(int)$r['pins'].' pins';
+        if ((int)$r['games200']>0) echo ' <span class="score-badge">'.(int)$r['games200'].' × 200+</span>';
+        echo '</p></article>';
+    }
+    if (!$recent) echo '<p>Nog geen gedeelde scores om weer te geven.</p>';
+    echo '</div></section>';
     $totals=one("SELECT COUNT(DISTINCT CASE WHEN s.visibility='public' AND u.visibility='public' THEN s.id END) AS sessions, SUM(CASE WHEN s.visibility='public' AND u.visibility='public' AND g.id IS NOT NULL THEN 1 ELSE 0 END) AS games,ROUND(AVG(CASE WHEN s.visibility='public' AND u.visibility='public' THEN g.score END),2) AS average_score FROM ba_sessions s JOIN ba_users u ON u.id=s.user_id LEFT JOIN ba_games g ON g.session_id=s.id");
     $centerCount=one('SELECT COUNT(*) AS n FROM ba_centers');$patternCount=one('SELECT COUNT(*) AS n FROM ba_patterns');
-    echo '<section class="section-title"><div><span class="eyebrow">04 / SCORE TRACKER</span><h2>De scoremodule in cijfers</h2></div><a href="'.url('score').'">Naar de scores →</a></section><div class="metrics">';
+    echo '<section class="section-title"><div><span class="eyebrow">05 / SCORE TRACKER</span><h2>De scoremodule in cijfers</h2></div><a href="'.url('score').'">Naar de scores →</a></section><div class="metrics">';
     foreach(['Gedeelde games'=>(int)$totals['games'],'Gedeelde speeldagen'=>(int)$totals['sessions'],'Gem. gedeelde scores'=>number($totals['average_score']===null?null:(float)$totals['average_score']),'Bowlingcentra'=>(int)$centerCount['n'],'Oliepatronen'=>(int)$patternCount['n']] as $label=>$value)echo '<div><small>'.h($label).'</small><strong>'.h((string)$value).'</strong></div>';
     echo '</div>';
     break;
@@ -164,15 +223,12 @@ case 'login':
     if ($u) go('dashboard');
     header('Location: '.forum_href().'member.php?action=login',true,302);exit;
 case 'dashboard':
-    $u=require_user(); $seasonId=isset($_GET['season']) && ctype_digit((string)$_GET['season']) ? (int)$_GET['season'] : null;
+    $u=require_user(); $seasonId=selected_season_id();
     $seasons=all('SELECT * FROM ba_seasons ORDER BY start_date DESC');
-    if ($seasonId && !one('SELECT id FROM ba_seasons WHERE id=?',[$seasonId])) $seasonId=null;
     $st=stats((int)$u['id'],$seasonId);
     layout_start('Mijn dashboard');
     echo '<p>Welkom, <strong>'.h($u['username']).'</strong>. <a class="button" href="'.url('edit').'">+ Nieuwe speeldag</a></p>';
-    echo '<form method="get" class="inline"><input type="hidden" name="p" value="dashboard"><label>Seizoen <select name="season"><option value="">Alle seizoenen</option>';
-    foreach($seasons as $s) echo '<option value="'.$s['id'].'" '.($seasonId===(int)$s['id']?'selected':'').'>'.h($s['name']).'</option>';
-    echo '</select></label><button>Filter</button></form>';
+    season_filter_form('dashboard',$seasons,$seasonId);
     echo '<div class="metrics">';
     foreach(['Games'=>$st['count'],'Gemiddelde (ongewogen)'=>number($st['avg']),'Seizoensgemiddelde (gewogen)'=>number($st['weighted_avg']),'Beste game'=>$st['max']??'–','Laagste game'=>$st['min']??'–','Pins'=>$st['pins'],'200+ games'=>$st['over200']] as $label=>$value) echo '<div><small>'.h($label).'</small><strong>'.h((string)$value).'</strong></div>';
     echo '</div><section class="panel"><h2>Scoreontwikkeling</h2>'.trend($st['running']).'</section><section class="panel"><h2>Hoogste series (binnen één speeldag)</h2><div class="metrics">';
@@ -207,7 +263,7 @@ case 'edit':
     select_box('activity_id','Activiteit',$activities,isset($s['activity_id'])?(int)$s['activity_id']:(int)(one("SELECT id FROM ba_activities WHERE name='Huisleague'")['id']??0));
     catalog_input('ba_centers','center_name','Bowlingcentrum (typ om te zoeken)',$centers,isset($s['center_id'])?(int)$s['center_id']:null);
     catalog_input('ba_patterns','pattern_name','Oliepatroon (typ om te zoeken)',$patterns,isset($s['pattern_id'])?(int)$s['pattern_id']:null);
-    select_box('season_id','Seizoen',$seasons,isset($s['season_id'])?(int)$s['season_id']:null);
+    select_box('season_id','Seizoen',$seasons,$s?(isset($s['season_id'])?(int)$s['season_id']:null):current_season_id());
     select_box('competition_id','Competitie',$competitions,isset($s['competition_id'])?(int)$s['competition_id']:null);
     select_box('ball_id','Bowlingbal',$balls,isset($s['ball_id'])?(int)$s['ball_id']:null);
     echo '</div><p>Ontbreekt een centrum of patroon? <a href="'.url('catalog').'">Voeg het toe aan de catalogus</a>.</p><label>Opmerkingen <textarea name="notes" maxlength="2000" rows="3">'.h($s['notes']??'').'</textarea></label><h2>Games</h2><div id="games">';
@@ -234,9 +290,13 @@ case 'profile':
     break;
 case 'leaderboard':
     layout_start('Openbare ranglijsten');
-    $rows=all("SELECT u.id,u.username,COUNT(g.id) AS games,ROUND(AVG(g.score),2) AS average_score,MAX(g.score) AS max_score, SUM(CASE WHEN g.score>=200 THEN 1 ELSE 0 END) AS games200 FROM ba_users u JOIN ba_sessions s ON s.user_id=u.id JOIN ba_games g ON g.session_id=s.id WHERE u.visibility='public' AND s.visibility='public' GROUP BY u.id,u.username ORDER BY average_score DESC,u.username LIMIT 100");
+    $seasonId=selected_season_id();
+    $seasons=all('SELECT * FROM ba_seasons ORDER BY start_date DESC');
+    season_filter_form('leaderboard',$seasons,$seasonId);
+    $seasonSql=$seasonId!==null?' AND s.season_id=?':'';
+    $rows=all("SELECT u.id,u.username,COUNT(g.id) AS games,ROUND(AVG(g.score),2) AS average_score,MAX(g.score) AS max_score, SUM(CASE WHEN g.score>=200 THEN 1 ELSE 0 END) AS games200 FROM ba_users u JOIN ba_sessions s ON s.user_id=u.id JOIN ba_games g ON g.session_id=s.id WHERE u.visibility='public' AND s.visibility='public'".$seasonSql." GROUP BY u.id,u.username ORDER BY average_score DESC,u.username LIMIT 100",$seasonId!==null?[$seasonId]:[]);
     echo '<p>Alleen bowlers met een openbaar profiel én gedeelde speeldagen verschijnen hier. Voor het gemiddelde geldt geen minimumaantal games.</p><div class="table-scroll"><table><thead><tr><th>Bowler</th><th>Games</th><th>Gemiddelde</th><th>Hoogste game</th><th>200+ games</th></tr></thead><tbody>';
-    foreach($rows as $r) echo '<tr><td>'.h($r['username']).'</td><td>'.$r['games'].'</td><td>'.number((float)$r['average_score']).'</td><td>'.$r['max_score'].'</td><td>'.$r['games200'].'</td></tr>';
+    foreach($rows as $r) echo '<tr><td>'.h(bowler_name($r['username'])).'</td><td>'.$r['games'].'</td><td>'.number((float)$r['average_score']).'</td><td>'.$r['max_score'].'</td><td>'.$r['games200'].'</td></tr>';
     echo '</tbody></table></div>'; if (!$rows) echo '<p>Nog geen openbare scores beschikbaar.</p>';
     break;
 case 'admin':

@@ -57,3 +57,18 @@ details{border-bottom:1px solid var(--line);padding:9px 0}summary{cursor:pointer
 .frame-symbol{display:inline-flex;align-items:center;justify-content:center;min-width:.65em;font-weight:800;font-variant-numeric:tabular-nums}
 .split-symbol{border:2px solid currentColor;border-radius:50%;width:1.35em;height:1.35em;flex-shrink:0}
 .pin-actions button[data-pin-action="confirm"]{background:var(--accent);color:#0b242a}
+
+/* Public score feed — responsive highlights matching the dark Bowling Athletes palette. */
+.score-highlights{margin:20px 0 50px}
+.week-best{display:flex;justify-content:space-between;align-items:center;gap:22px;overflow:hidden;padding:28px 32px;border-radius:18px;border:1px solid #4f8994;background:linear-gradient(115deg,#123a48,#182b41 75%)}
+.week-best .eyebrow{color:#8cf4d7}.week-best h3{font-size:1.6rem;margin:2px 0;color:#fff}
+.week-best p{margin:5px 0}.week-dates{font-size:.86rem}.best-score{display:block;font-size:clamp(3.7rem,8vw,5.2rem);line-height:1.12;font-variant-numeric:tabular-nums;color:#8af8d9}
+.best-score small{font-size:1rem;font-weight:500;color:#bde8de}.week-best-art{font-size:clamp(4rem,13vw,8.5rem);line-height:1;opacity:.7}
+.score-subtitle{font-size:1.35rem;margin:30px 0 15px}.score-update-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:15px}
+.score-update{padding:20px;background:#182a40;border:1px solid #33516b;border-radius:13px;min-width:0}
+.score-update-top{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:.78rem;color:#96e9d5;font-weight:750;letter-spacing:.02em}
+.score-update h4{font-size:1.25rem;margin:13px 0 3px;color:#f2f8ff}.score-update p{font-size:.9rem;margin:5px 0}
+.score-facts{display:flex;gap:20px;flex-wrap:wrap;border-top:1px solid #3a526a;margin-top:15px;padding-top:12px}
+.score-facts span{font-size:.8rem;color:#b8cfdf}.score-facts b{display:block;font-size:1.6rem;color:#fff}
+.score-update .score-foot{margin:15px 0 0;font-weight:600}.score-badge{display:inline-block;background:#27594d;color:#b0ffe1;border-radius:30px;padding:3px 9px;margin-left:5px;font-size:.78rem}
+@media(max-width:520px){.week-best{padding:23px}.week-best-art{font-size:3rem}}
