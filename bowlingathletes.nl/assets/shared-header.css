@@ -1,0 +1,12 @@
+/* Shared Bowling Athletes 2.3 header; used without changes on website and MyBB. */
+.ba-shared-header {display:block;background:#111e32;border-bottom:1px solid #334660;color:#eaf1f9;font:16px/1.55 system-ui,-apple-system,Segoe UI,sans-serif;width:100%;box-sizing:border-box;}
+.ba-shared-header *, .ba-shared-header *::before,.ba-shared-header *::after{box-sizing:border-box}
+.ba-shared-wrap{width:min(1100px,94%);margin:0 auto;display:flex;justify-content:space-between;gap:15px;align-items:center;padding:16px 0;flex-wrap:wrap}
+.ba-shared-brand,.ba-shared-brand:visited{font-size:1.4rem;font-weight:800;text-decoration:none;color:#fff;line-height:1.4}
+.ba-shared-links{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.ba-shared-links .ba-shared-link,.ba-shared-links .ba-shared-link:visited{display:inline-flex;align-items:center;font:500 .93rem/1.55 system-ui,-apple-system,Segoe UI,sans-serif;color:#50ddba;background:transparent;text-decoration:none;border:0;padding:4px 0;margin:0;cursor:pointer;white-space:nowrap}
+.ba-shared-links .ba-shared-link:hover,.ba-shared-links .ba-shared-link:focus-visible{text-decoration:underline;color:#9df7e0}
+.ba-shared-links .ba-shared-link[aria-current="page"]{color:#fff;text-decoration:underline;text-decoration-color:#50ddba;text-underline-offset:5px}
+.ba-shared-links form{display:inline;margin:0;padding:0;background:none;border:0}
+.ba-shared-header a:focus-visible,.ba-shared-header button:focus-visible{outline:3px solid #7beacf;outline-offset:2px}
+@media(max-width:640px){.ba-shared-wrap{align-items:flex-start}.ba-shared-links{gap:8px 13px}}

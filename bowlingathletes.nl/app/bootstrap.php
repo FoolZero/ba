@@ -32,6 +32,7 @@ try {
 require_once $baseDir . '/app/bowling.php';
 require_once $baseDir . '/app/functions.php';
 require_once $baseDir . '/app/auth.php';
+require_once $baseDir . '/app/shared_navigation.php';
 
 require_once $baseDir . '/app/catalog.php';
 require_once $baseDir . '/app/analytics.php';

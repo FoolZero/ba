@@ -36,16 +36,13 @@ function select_id(string $table, mixed $raw): ?int {
     return $id;
 }
 function layout_start(string $title): void {
-    global $config;
+    global $config, $page;
     $u=current_user(); $flash=take_flash();
-    $site=h($config['site_name'] ?? 'Bowling Athletes');
-    echo '<!doctype html><html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'.h($title).' · '.$site.'</title><link rel="stylesheet" href="'.h(asset_url('style.css')).'"></head><body>';
-    echo '<header><div class="wrap nav"><a class="brand" href="'.url().'">🎳 '.$site.'</a><nav><a href="'.url('news').'">Nieuws & blogs</a><a href="'.url('links').'">Links</a><a href="'.h(forum_href()).'">Forum</a><a href="'.url('score').'">Scores</a><a href="'.url('leaderboard').'">Ranglijsten</a><a href="'.url('catalog').'">Catalogus</a>';
-    if ($u) { echo '<a href="'.url('dashboard').'">Dashboard</a><a href="'.url('sessions').'">Speeldagen</a><a href="'.url('edit').'">Scores invoeren</a><a href="'.url('profile').'">Profiel</a>';
-       if ($u['role']==='admin') echo '<a href="'.url('admin').'">Beheer</a><a href="'.url('admin_content').'">Redactie</a>';
-       echo '<form method="post" action="'.url('logout').'">'.csrf_field().'<button class="link" type="submit">Uitloggen</button></form>';
-    } else echo '<a href="'.url('login').'">Inloggen</a><a href="'.url('register').'">Registreren</a>';
-    echo '</nav></div></header><main class="wrap"><h1>'.h($title).'</h1>';
+    $site=(string)($config['site_name'] ?? 'Bowling Athletes 2.0');
+    $role=$u ? ($u['role']==='admin' ? 'admin' : 'member') : 'guest';
+    echo '<!doctype html><html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'.h($title).' · '.h($site).'</title><link rel="stylesheet" href="'.h(asset_url('style.css')).'"><link rel="stylesheet" href="'.h(asset_url('shared-header.css')).'"></head><body>';
+    echo ba_nav_render('site', $role, (string)($page ?? 'home'), $site, csrf_field());
+    echo '<main class="wrap"><h1>'.h($title).'</h1>';
     if ($flash) echo '<div class="notice">'.h($flash).'</div>';
 }
 function layout_end(): void { echo '</main><footer><div class="wrap">Bowling Athletes · Je bepaalt welke scores openbaar zijn · <a href="'.url('privacy').'">Privacy</a></div></footer></body></html>'; }
