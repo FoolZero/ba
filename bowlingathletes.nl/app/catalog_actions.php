@@ -34,5 +34,5 @@ function catalog_action(string $page): void {
         if($sport===null||$challenge===null||$sport<=0||$challenge<=$sport)throw new InvalidArgumentException('De challenge-grens moet groter zijn dan de sportgrens, beide positief.');
         stmt("UPDATE ba_settings SET numeric_value=? WHERE setting_key='sport_limit'",[$sport]);stmt("UPDATE ba_settings SET numeric_value=? WHERE setting_key='challenge_limit'",[$challenge]);
     } else throw new InvalidArgumentException('Onbekende catalogusactie.');
-    flash('Wijziging opgeslagen.');go(in_array($page,['center_save','pattern_save'],true)?'catalog':($page==='catalog_delete'?'admin_catalog':'admin'));
+    flash('Wijziging opgeslagen.');go(in_array($page,['center_save','pattern_save'],true)?($id?'admin_catalog':'catalog'):($page==='catalog_delete'?'admin_catalog':'admin'));
 }

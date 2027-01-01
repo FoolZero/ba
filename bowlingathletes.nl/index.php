@@ -54,8 +54,9 @@ function actions(string $page): void {
         $season=select_id('ba_seasons',$_POST['season_id'] ?? null);
         $competition=select_id('ba_competitions',$_POST['competition_id'] ?? null);
         $ownerId=$target ? (int)$target['user_id'] : (int)$u['id'];
-        $ball=select_id('ba_balls',$_POST['ball_id'] ?? null);
-        if ($ball && !one('SELECT id FROM ba_balls WHERE id=? AND user_id=?',[$ball,$ownerId])) throw new InvalidArgumentException('Bowlingbal hoort niet bij deze gebruiker.');
+        // No bowling-ball selector on score entry. Keep the existing association
+        // while editing old games, rather than silently wiping stored data.
+        $ball=$target && $target['ball_id']!==null ? (int)$target['ball_id'] : null;
         $raw=$_POST['games'] ?? [];
         if (!is_array($raw) || count($raw)<1 || count($raw)>12) throw new InvalidArgumentException('Voer 1 tot 12 games in.');
         $games=[];
@@ -216,6 +217,10 @@ case 'score':
 case 'catalog':
     layout_start('Bowlingcentra en oliepatronen');catalog_view(false);
     break;
+case 'help_scores':
+    layout_start('Handleiding Bowling Scores');
+    require __DIR__.'/app/scores_help.php';
+    break;
 case 'register':
     if ($u) go('dashboard');
     header('Location: '.forum_href().'member.php?action=register',true,302);exit;
@@ -253,7 +258,6 @@ case 'edit':
     $games=$s?all('SELECT * FROM ba_games WHERE session_id=? ORDER BY position',[$id]):[];
     $centers=all('SELECT * FROM ba_centers ORDER BY name'); $seasons=all('SELECT * FROM ba_seasons ORDER BY start_date DESC'); $competitions=all('SELECT * FROM ba_competitions ORDER BY name');
     $patterns=all('SELECT * FROM ba_patterns ORDER BY name');$activities=all('SELECT * FROM ba_activities ORDER BY name');
-    $owner=$s ? (int)$s['user_id'] : (int)$u['id']; $balls=all('SELECT * FROM ba_balls WHERE user_id=? ORDER BY name',[$owner]);
     layout_start($s?'Speeldag bewerken':'Speeldag toevoegen');
     echo '<div class="notice">Kies per game tussen eindscore en frames. Bij een nieuwe worp zijn standaard alle beschikbare pins omgevallen. Klik alleen de pins aan die blijven staan en bevestig de worp. Gebruik Alles om ↔ Niks om, 0 pins, F (foulline) of Spare bij de tweede worp. In het tiende frame zijn zo nodig bonusworpen beschikbaar. Maximaal 12 games per speeldag.</div>';
     echo '<form method="post" action="'.h(url('edit',$s?['id'=>(int)$s['id']]:[])).'" class="panel" id="score-form">'.csrf_field().'<div class="grid">';
@@ -265,7 +269,6 @@ case 'edit':
     catalog_input('ba_patterns','pattern_name','Oliepatroon (typ om te zoeken)',$patterns,isset($s['pattern_id'])?(int)$s['pattern_id']:null);
     select_box('season_id','Seizoen',$seasons,$s?(isset($s['season_id'])?(int)$s['season_id']:null):current_season_id());
     select_box('competition_id','Competitie',$competitions,isset($s['competition_id'])?(int)$s['competition_id']:null);
-    select_box('ball_id','Bowlingbal',$balls,isset($s['ball_id'])?(int)$s['ball_id']:null);
     echo '</div><p>Ontbreekt een centrum of patroon? <a href="'.url('catalog').'">Voeg het toe aan de catalogus</a>.</p><label>Opmerkingen <textarea name="notes" maxlength="2000" rows="3">'.h($s['notes']??'').'</textarea></label><h2>Games</h2><div id="games">';
     foreach($games as $i=>$g) {
         $frames=$g['frames_json'] ? json_decode($g['frames_json'],true) : null;

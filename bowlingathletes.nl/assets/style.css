@@ -72,3 +72,8 @@ details{border-bottom:1px solid var(--line);padding:9px 0}summary{cursor:pointer
 .score-facts span{font-size:.8rem;color:#b8cfdf}.score-facts b{display:block;font-size:1.6rem;color:#fff}
 .score-update .score-foot{margin:15px 0 0;font-weight:600}.score-badge{display:inline-block;background:#27594d;color:#b0ffe1;border-radius:30px;padding:3px 9px;margin-left:5px;font-size:.78rem}
 @media(max-width:520px){.week-best{padding:23px}.week-best-art{font-size:3rem}}
+/* Catalogue administration: independent server-side pagination. */
+.catalog-paging{display:flex;flex-wrap:wrap;gap:15px;align-items:center;justify-content:space-between;margin-top:18px}
+.catalog-paging form{align-items:center}.catalog-paging select{min-width:84px}
+.catalog-pages{display:flex;gap:16px;align-items:center}.catalog-page-hint{font-size:.86rem}
+.score-help h2{margin-top:28px}.score-help li{margin:.6em 0}.score-help p{line-height:1.75}

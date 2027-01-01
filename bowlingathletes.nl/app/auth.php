@@ -81,7 +81,10 @@ function forum_identity(): ?array {
     $b=forum_db()->prepare('SELECT 1 FROM '.forum_table('banned').' WHERE uid=? LIMIT 1');
     $b->execute([$user['uid']]);
     if ($b->fetchColumn()) return null;
-    return ['uid'=>(int)$user['uid'],'username'=>(string)$user['username']];
+    // MyBB standard moderator/super moderator/administrator groups: 6, 3, 4.
+    // This grants catalog menu visibility only; BA admin rights stay separate.
+    return ['uid'=>(int)$user['uid'],'username'=>(string)$user['username'],
+        'mybb_moderator'=>(bool)array_intersect([3,4,6],$groups)];
 }
 function current_user(): ?array {
     global $config;
@@ -112,6 +115,7 @@ function current_user(): ?array {
     // Admin permission is explicitly configured or granted in BA; never inferred
     // from a browser cookie or username. Manual BA grants remain intact.
     if ($uid === (int)($config['mybb_admin_uid'] ?? 0)) $row['role']='admin';
+    $row['mybb_moderator']=$identity['mybb_moderator'];
     return $result=$row;
 }
 function logout(): void {

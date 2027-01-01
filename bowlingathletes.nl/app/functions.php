@@ -39,8 +39,8 @@ function layout_start(string $title): void {
     global $config, $page;
     $u=current_user(); $flash=take_flash();
     $site=(string)($config['site_name'] ?? 'Bowling Athletes 2.0');
-    $role=$u ? ($u['role']==='admin' ? 'admin' : 'member') : 'guest';
-    echo '<!doctype html><html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'.h($title).' · '.h($site).'</title><link rel="stylesheet" href="'.h(asset_url('style.css')).'"><link rel="stylesheet" href="'.h(asset_url('shared-header.css')).'"></head><body>';
+    $role=$u ? ($u['role']==='admin' ? 'admin' : (!empty($u['mybb_moderator']) ? 'moderator' : 'member')) : 'guest';
+    echo '<!doctype html><html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'.h($title).' · '.h($site).'</title><link rel="icon" href="'.h(asset_url('favicon.svg')).'" type="image/svg+xml"><link rel="icon" href="'.h(asset_url('favicon-32.png')).'" sizes="32x32" type="image/png"><link rel="apple-touch-icon" href="'.h(asset_url('apple-touch-icon.png')).'"><meta name="theme-color" content="#111e32"><link rel="manifest" href="'.h(asset_url('site.webmanifest')).'"><link rel="stylesheet" href="'.h(asset_url('style.css')).'"><link rel="stylesheet" href="'.h(asset_url('shared-header.css')).'"></head><body>';
     echo ba_nav_render('site', $role, (string)($page ?? 'home'), $site, csrf_field());
     echo '<main class="wrap"><h1>'.h($title).'</h1>';
     if ($flash) echo '<div class="notice">'.h($flash).'</div>';

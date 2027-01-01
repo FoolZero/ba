@@ -1,6 +1,6 @@
 <?php
 /**
- * Bowling Athletes 2.3 – central shared header for MyBB 1.8.41.
+ * Bowling Athletes 2.4 – central shared header for MyBB 1.8.41.
  * Copy this file to forum/inc/plugins/ba_shared_navigation.php and activate it.
  * No schema operations, no credential storage and no writes to MyBB tables.
  */
@@ -10,7 +10,7 @@ function ba_shared_navigation_info(): array {
         'name'=>'Bowling Athletes – gedeelde navigatie',
         'description'=>'Toont dezelfde centrale header en rechtenmenu als de Bowling Athletes-site.',
         'website'=>'', 'author'=>'Bowling Athletes', 'authorsite'=>'',
-        'version'=>'2.3', 'compatibility'=>'18*', 'codename'=>'ba_shared_navigation'
+        'version'=>'2.4', 'compatibility'=>'18*', 'codename'=>'ba_shared_navigation'
     ];
 }
 // MyBB calls global_start before evaluating the header template.
@@ -55,20 +55,21 @@ function ba_shared_navigation_inject(): void {
                 $role='guest';
             }
         }
-        if ($role==='member') {
+        if ($role==='member' && array_intersect([3,4,6],$groups)) $role='moderator';
+        if ($role==='member' || $role==='moderator') {
             // Only BA's configured admin UID or a BA-granted admin role can manage BA.
             // MyBB's own moderator/admin status alone is not a BA permission.
             if ($uid===(int)($config['mybb_admin_uid']??0)) $role='admin';
             else {
                 try {
-                    $db=new PDO('mysql:host='.$config['db_host'].';port='.(int)$config['db_port']
+                    $scoreDb=new PDO('mysql:host='.$config['db_host'].';port='.(int)$config['db_port']
                         .';dbname='.$config['db_name'].';charset=utf8mb4',
                         $config['db_user'],$config['db_pass'],[
                             PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,
                             PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,
                             PDO::ATTR_EMULATE_PREPARES=>false,
                         ]);
-                    $q=$db->prepare('SELECT role FROM ba_users WHERE mybb_uid=? LIMIT 1');
+                    $q=$scoreDb->prepare('SELECT role FROM ba_users WHERE mybb_uid=? LIMIT 1');
                     $q->execute([$uid]);
                     if ($q->fetchColumn()==='admin') $role='admin';
                 } catch (Throwable $e) {
@@ -83,7 +84,11 @@ function ba_shared_navigation_inject(): void {
         // MyBB builds $headerinclude later in the page lifecycle.
         $sitePrefix=str_repeat('../',$depth+1);
         $cssHref=ba_nav_escape($sitePrefix.'assets/shared-header.css');
+        $iconHref=ba_nav_escape($sitePrefix.'assets/favicon.svg');
+        $pngHref=ba_nav_escape($sitePrefix.'assets/favicon-32.png');
         $ba_shared_header='<link rel="stylesheet" type="text/css" href="'.$cssHref.'?v='.filemtime($cssFile).'" />'
+            .'<link rel="icon" href="'.$iconHref.'" type="image/svg+xml">'
+            .'<link rel="icon" href="'.$pngHref.'" sizes="32x32" type="image/png">'
             .ba_nav_render('forum',$role,'forum',
                 (string)($config['site_name']??'Bowling Athletes 2.0'),'', $logoutKey, $depth);
     } catch (Throwable $e) {
